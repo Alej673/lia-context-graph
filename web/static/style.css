@@ -1,0 +1,149 @@
+:root {
+  --bg: #070b12;
+  --panel: #0d1420;
+  --border: #1b283c;
+  --cyan: #00f2fe;
+  --text: #e2e8f0;
+  --muted: #8b9bb4;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  display: grid;
+  grid-template-columns: 1fr 410px;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+#graph-container {
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  background: radial-gradient(circle at center, #0e1726 0%, #06090f 100%);
+}
+
+#network {
+  width: 100%;
+  height: 100vh;
+}
+
+.hud-header {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 10;
+  background: rgba(13, 20, 32, 0.88);
+  border: 1px solid var(--border);
+  padding: 12px 16px;
+  border-radius: 8px;
+  backdrop-filter: blur(6px);
+}
+
+.hud-header h1 {
+  font-size: 16px;
+  color: var(--cyan);
+  letter-spacing: 0.6px;
+}
+
+.hud-header p {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.legend {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: #05080f;
+}
+
+.badge-session { background: #00f2fe; }
+.badge-repo { background: #a855f7; color: #fff; }
+.badge-commit { background: #22c55e; }
+.badge-file { background: #38bdf8; }
+.badge-decision { background: #f59e0b; }
+
+aside {
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--cyan);
+  margin-bottom: 6px;
+}
+
+.card {
+  background: #090e17;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.cypher-result-card {
+  margin-top: 8px;
+}
+
+pre {
+  white-space: pre-wrap;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  color: #a5f3fc;
+}
+
+textarea {
+  width: 100%;
+  background: #060a11;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+
+button {
+  background: var(--cyan);
+  color: #041019;
+  border: none;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 6px;
+  width: 100%;
+}
+
+button:hover {
+  opacity: 0.9;
+}

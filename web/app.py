@@ -36,20 +36,18 @@ def get_graph():
     finally:
         engine.close()
 
-
 @app.get("/api/context/{repo_name}")
-def get_repo_context(repo_name: str, focus_file: str | None = None):
+def get_repo_context(repo_name: str, focus_file: str | None = None, lang: str = "en"):
     engine = ContextGraphEngine(DB_PATH)
     try:
         return {
             "repo": repo_name,
-            "prompt_context": engine.build_prompt_context(repo_name, focus_file=focus_file),
+            "prompt_context": engine.build_prompt_context(repo_name, focus_file=focus_file, lang=lang),
             "hotspots": engine.get_file_hotspots(repo_name),
             "blast_radius": engine.get_blast_radius(focus_file) if focus_file else None,
         }
     finally:
         engine.close()
-
 
 @app.post("/api/cypher")
 def run_readonly_cypher(req: CypherRequest):

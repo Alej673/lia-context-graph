@@ -4,46 +4,68 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>L-IA Context Graph | Relate by Neo4j</title>
-  <link rel="stylesheet" href="static/style.css" />
-  <script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"></script>
+  <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <main id="graph-container">
     <header class="hud-header">
-      <h1>L-IA // EPISODIC CONTEXT GRAPH</h1>
-      <p>Single-file embedded graph powered by <strong>Relate by Neo4j</strong> (<code>data/lia_graph.rl</code>)</p>
-      <div class="legend">
-        <span class="badge badge-session">Session</span>
-        <span class="badge badge-repo">Repository</span>
-        <span class="badge badge-commit">Commit</span>
-        <span class="badge badge-file">File</span>
-        <span class="badge badge-decision">Decision</span>
+      <div class="hud-top-row">
+        <div>
+          <h1>L-IA // EPISODIC CONTEXT GRAPH</h1>
+          <p id="hud-subtitle">Single-file embedded graph powered by <strong>Relate by Neo4j</strong> (<code>data/lia_graph.rl</code>)</p>
+        </div>
+        <div class="hud-controls">
+          <button id="btn-fit" class="btn-ghost" type="button" title="Center graph">Fit</button>
+          <button id="btn-lang" class="btn-lang" type="button">EN</button>
+        </div>
       </div>
+
+      <div class="legend" id="filter-bar">
+        <button type="button" class="badge badge-session active" data-group="Session">Session</button>
+        <button type="button" class="badge badge-repo active" data-group="Repository">Repository</button>
+        <button type="button" class="badge badge-commit active" data-group="Commit">Commit</button>
+        <button type="button" class="badge badge-file active" data-group="File">File</button>
+        <button type="button" class="badge badge-decision active" data-group="Decision">Decision</button>
+      </div>
+
+      <div class="stats-bar" id="stats-bar">Loading topology...</div>
     </header>
     <div id="network"></div>
   </main>
 
   <aside>
     <section>
-      <h2>Selected Node &amp; Blast Radius</h2>
+      <div class="section-row">
+        <h2 id="lbl-inspector">Selected Node &amp; Blast Radius</h2>
+        <select id="file-selector" aria-label="Quick File Blast Radius">
+          <option value="">Inspect file...</option>
+        </select>
+      </div>
       <div class="card" id="node-details">
-        Click any node (try a <strong>File</strong> node) to inspect its metadata and 2-hop Blast Radius.
+        Click any node (or pick a <strong>File</strong> above) to inspect its metadata and 2-hop Blast Radius.
       </div>
     </section>
 
     <section>
-      <h2>LLM Prompt Context Output</h2>
-      <div class="card"><pre id="prompt-box">Loading graph context...</pre></div>
+      <h2 id="lbl-prompt">LLM Prompt Context Output</h2>
+      <div class="card prompt-card"><pre id="prompt-box">Loading graph context...</pre></div>
     </section>
 
     <section>
-      <h2>Live Cypher Explorer (Read-Only)</h2>
+      <div class="section-row">
+        <h2 id="lbl-cypher">Live Cypher Explorer</h2>
+        <select id="cypher-presets" aria-label="Cypher Presets">
+          <option value="MATCH (d:Decision)-[:APPLIES_TO]->(f:File) RETURN d.title AS decision, f.path AS file">Preset: Decisions &rarr; Files</option>
+          <option value="MATCH (c:Commit)-[:MODIFIED]->(f:File) RETURN f.path AS file, count(c) AS commits ORDER BY commits DESC">Preset: File Hotspots</option>
+          <option value="MATCH (s:Session)-[:RECORDED]->(c:Commit)-[:MODIFIED]->(f:File) RETURN s.title AS session, c.hash AS commit, f.path AS file">Preset: Full 3-Hop Trace</option>
+        </select>
+      </div>
       <textarea id="cypher-input" rows="3">MATCH (d:Decision)-[:APPLIES_TO]->(f:File) RETURN d.title AS decision, f.path AS file</textarea>
-      <button id="btn-run-cypher" type="button">Execute Cypher Query</button>
+      <button id="btn-run-cypher" class="btn-primary" type="button">Execute Cypher Query</button>
       <div class="card cypher-result-card"><pre id="cypher-output">Ready.</pre></div>
     </section>
   </aside>
 
-  <script src="static/app.js"></script>
+  <script type="module" src="static/app.js"></script>
 </body>
 </html>

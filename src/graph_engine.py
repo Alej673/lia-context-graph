@@ -196,6 +196,7 @@ class ContextGraphEngine:
         repo_name: str,
         focus_file: str | None = None,
         limit: int = 5,
+        lang: str = "en",
     ) -> str:
         """Generates a compact (<200 tokens) relational context block for an LLM."""
         hotspots = self.get_file_hotspots(repo_name, limit=limit)
@@ -209,28 +210,42 @@ class ContextGraphEngine:
             {"repo_name": repo_name, "limit": limit},
         )
 
-        lines = [f"[CONNECTED GRAPH CONTEXT | Repo: {repo_name}]"]
+        is_es = lang.lower().startswith("es")
+        lines = [f"[CONTEXTO CONECTADO DE GRAFO | Repo: {repo_name}]" if is_es else f"[CONNECTED GRAPH CONTEXT | Repo: {repo_name}]"]
+
         if decisions:
-            lines.append("Architectural Decisions:")
+            lines.append("Decisiones Arquitectónicas:" if is_es else "Architectural Decisions:")
             for d in decisions:
                 lines.append(f"- {d['title']}: {d['rationale']}")
+
         if hotspots:
-            lines.append("Active Code Hotspots:")
+            lines.append("Archivos Críticos (Hotspots):" if is_es else "Active Code Hotspots:")
             for h in hotspots:
-                lines.append(
-                    f"- {h['file']} ({h['commit_count']} commits, {h['decision_count']} decisions)"
+                label = (
+                    f"- {h['file']} ({h['commit_count']} commits, {h['decision_count']} decisiones)"
+                    if is_es
+                    else f"- {h['file']} ({h['commit_count']} commits, {h['decision_count']} decisions)"
                 )
+                lines.append(label)
 
         if focus_file:
             blast = self.get_blast_radius(focus_file, limit=limit)
-            lines.append(f"Blast Radius for [{focus_file}]:")
+            lines.append(
+                f"Radio de Impacto para [{focus_file}]:" if is_es else f"Blast Radius for [{focus_file}]:"
+            )
             if blast["coupled_files"]:
                 for cf in blast["coupled_files"]:
                     lines.append(
-                        f"- Coupled with {cf['file']} ({cf['co_commits']} shared commits)"
+                        f"- Acoplado con {cf['file']} ({cf['co_commits']} commits compartidos)"
+                        if is_es
+                        else f"- Coupled with {cf['file']} ({cf['co_commits']} shared commits)"
                     )
             else:
-                lines.append("- No co-modified files recorded yet.")
+                lines.append(
+                    "- Sin archivos co-modificados registrados aún."
+                    if is_es
+                    else "- No co-modified files recorded yet."
+                )
             if blast["active_decisions"]:
                 for ad in blast["active_decisions"]:
                     lines.append(f"- Guardrail [{ad['id']}]: {ad['title']}")

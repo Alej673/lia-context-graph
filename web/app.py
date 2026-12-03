@@ -15,7 +15,7 @@ from graph_engine import ContextGraphEngine  # noqa: E402
 app = FastAPI(title="L-IA Context Graph — Relate by Neo4j")
 DB_PATH = str(ROOT_DIR / "data" / "lia_graph.rl")
 
-# Montar carpeta de assets estáticos (CSS / JS)
+# Mount static assets directory (CSS / JS)
 app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
 
 

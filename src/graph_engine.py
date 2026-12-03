@@ -5,7 +5,7 @@ import relate
 
 
 class ContextGraphEngine:
-    """Motor de memoria episódica y relacional embebido sobre Relate (Neo4j)."""
+    """Embedded episodic and relational memory engine built on Relate (Neo4j)."""
 
     def __init__(self, db_path: str = "data/lia_graph.rl"):
         self.db_path = Path(db_path)
@@ -124,7 +124,7 @@ class ContextGraphEngine:
             )
 
     def get_file_impact(self, file_path: str) -> list[dict]:
-        """Recupera commits y decisiones técnicas conectadas a un archivo."""
+        """Retrieves commits and technical decisions linked to a file."""
         return self._run(
             """
             MATCH (f:File {path: $path})
@@ -138,7 +138,7 @@ class ContextGraphEngine:
         )
 
     def get_file_hotspots(self, repo_name: str, limit: int = 8) -> list[dict]:
-        """Devuelve los archivos más modificados y con más decisiones en un repo."""
+        """Returns the most frequently modified files and those with the most decisions in a repo."""
         return self._run(
             """
             MATCH (f:File)-[:BELONGS_TO]->(r:Repository {name: $repo_name})
@@ -156,9 +156,9 @@ class ContextGraphEngine:
 
     def get_blast_radius(self, file_path: str, limit: int = 5) -> dict:
         """
-        Calcula el radio de impacto (Blast Radius) de un archivo en 2 saltos:
-        1) Otros archivos modificados históricamente en los mismos commits (co-ocurrencia).
-        2) Decisiones arquitectónicas vigentes que aplican directamente al archivo.
+        Computes the 2-hop blast radius of a file:
+        1) Other files historically modified in the same commits (co-occurrence).
+        2) Active architectural decisions that apply directly to the file.
         """
         coupled = self._run(
             """
@@ -197,7 +197,7 @@ class ContextGraphEngine:
         focus_file: str | None = None,
         limit: int = 5,
     ) -> str:
-        """Genera un bloque compacto (<200 tokens) de contexto relacional para un LLM."""
+        """Generates a compact (<200 tokens) relational context block for an LLM."""
         hotspots = self.get_file_hotspots(repo_name, limit=limit)
         decisions = self._run(
             """
@@ -238,7 +238,7 @@ class ContextGraphEngine:
         return "\n".join(lines)
 
     def export_full_graph(self) -> dict:
-        """Serializa nodos y aristas para visualización web."""
+        """Serializes nodes and edges for web visualization."""
         nodes = []
         seen_ids = set()
 

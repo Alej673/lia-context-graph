@@ -185,6 +185,97 @@ function animateNode(item, time) {
   item.sprite.scale.set(halo, halo, 1);
 }
 
+// Continuous rotation and the L-IA style halo around the sphere
+const SPIN_SPEED = 0.12;    // graph rotation, radians per second
+const HALO_RADIUS = 128;    // the dome radius is 115
+const OVERVIEW_DISTANCE = 440;
+let isHovering = false;
+let graphObject = null;
+
+// Soft rim of light: transparent in the middle, glowing at the sphere edge
+function createRimTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  const g = ctx.createRadialGradient(c, c, 0, c, c, c);
+  g.addColorStop(0.0, 'rgba(34, 211, 238, 0)');
+  g.addColorStop(0.50, 'rgba(34, 211, 238, 0.02)');
+  g.addColorStop(0.72, 'rgba(34, 211, 238, 0.30)');
+  g.addColorStop(0.82, 'rgba(34, 211, 238, 0.10)');
+  g.addColorStop(1.0, 'rgba(34, 211, 238, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  return new THREE.CanvasTexture(canvas);
+}
+
+function buildHalo() {
+  const halo = new THREE.Group();
+  const flat = opacity => new THREE.MeshBasicMaterial({
+    color: 0x22d3ee, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false
+  });
+  const arc = (radius, width, start, length, material) => new THREE.Mesh(
+    new THREE.RingGeometry(radius - width / 2, radius + width / 2, 96, 1, start, length),
+    material
+  );
+
+  const rim = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: createRimTexture(), transparent: true, opacity: 0.5,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  }));
+  // Places the brightest part of the gradient (0.72) on the dome edge
+  rim.scale.setScalar((115 / 0.72) * 2);
+  halo.add(rim);
+
+  // Two thick arcs, one above and one below
+  const thick = new THREE.Group();
+  const thickMat = flat(0.55);
+  thick.add(arc(HALO_RADIUS, 3.2, Math.PI * 0.22, Math.PI * 0.56, thickMat));
+  thick.add(arc(HALO_RADIUS, 3.2, Math.PI * 1.22, Math.PI * 0.56, thickMat));
+
+  // Two thin arcs turning the opposite way
+  const thin = new THREE.Group();
+  const thinMat = flat(0.5);
+  thin.add(arc(HALO_RADIUS + 8, 0.9, Math.PI * 0.80, Math.PI * 0.55, thinMat));
+  thin.add(arc(HALO_RADIUS + 8, 0.9, Math.PI * 1.80, Math.PI * 0.55, thinMat));
+
+  // Dashed ring
+  const dashed = new THREE.Group();
+  const dashMat = flat(0.45);
+  const dashes = 48;
+  for (let i = 0; i < dashes; i++) {
+    const step = (Math.PI * 2) / dashes;
+    dashed.add(arc(HALO_RADIUS + 18, 0.9, i * step, step * 0.55, dashMat));
+  }
+
+  // Orbiting dots
+  const dots = new THREE.Group();
+  const dotGeo = new THREE.CircleGeometry(2.4, 20);
+  const dotMat = flat(0.9);
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2 + 0.3;
+    const dot = new THREE.Mesh(dotGeo, dotMat);
+    dot.position.set(Math.cos(angle) * (HALO_RADIUS + 27), Math.sin(angle) * (HALO_RADIUS + 27), 0);
+    dots.add(dot);
+  }
+
+  halo.add(thick, thin, dashed, dots);
+  halo.userData = { rim, thick, thin, dashed, dots };
+  return halo;
+}
+
+function animateHalo(halo, camera, time, beat) {
+  halo.quaternion.copy(camera.quaternion); // always faces the viewer
+  halo.scale.setScalar(1 + beat * 0.025);
+  const { rim, thick, thin, dashed, dots } = halo.userData;
+  rim.material.opacity = 0.22 + beat * 0.30;
+  thick.rotation.z = time * 0.35;
+  thin.rotation.z = -time * 0.55;
+  dashed.rotation.z = time * 0.08;
+  dots.rotation.z = -time * 0.18;
+}
+
 function buildSpatialEnvironment(scene) {
   if (spatialBackdrop) return;
   spatialBackdrop = new THREE.Group();
@@ -209,9 +300,9 @@ function buildSpatialEnvironment(scene) {
   const domeGeo = new THREE.IcosahedronGeometry(115, 2);
   const domeWire = new THREE.EdgesGeometry(domeGeo);
   const domeMat = new THREE.LineBasicMaterial({
-    color: 0x1e3a5f,
+    color: 0x1d6f8c,
     transparent: true,
-    opacity: 0.16
+    opacity: 0.18
   });
   const dome = new THREE.LineSegments(domeWire, domeMat);
   spatialBackdrop.add(dome);
@@ -237,6 +328,9 @@ function buildSpatialEnvironment(scene) {
     spatialBackdrop.add(mesh);
     return mesh;
   });
+
+  spatialBackdrop.userData.halo = buildHalo();
+  spatialBackdrop.add(spatialBackdrop.userData.halo);
 
   scene.add(spatialBackdrop);
 }
@@ -283,10 +377,12 @@ async function refreshContext(focusFile = null) {
 function focusCameraOnNode(node) {
   if (!graph3D || node.x === undefined) return;
   const distance = 110;
-  const distRatio = 1 + distance / Math.hypot(node.x || 1, node.y || 1, node.z || 1);
+  const pos = new THREE.Vector3(node.x, node.y, node.z);
+  if (graphObject) pos.applyMatrix4(graphObject.matrixWorld);
+  const distRatio = 1 + distance / (pos.length() || 1);
   graph3D.cameraPosition(
-    { x: node.x * distRatio, y: node.y * distRatio, z: node.z * distRatio },
-    node,
+    { x: pos.x * distRatio, y: pos.y * distRatio, z: pos.z * distRatio },
+    { x: pos.x, y: pos.y, z: pos.z },
     900
   );
 }
@@ -333,6 +429,24 @@ async function inspectNode(node) {
     <strong>Metadata:</strong> ${escapeHtml(node.meta || 'N/A')}
     ${extraHtml}
   `;
+}
+
+function showOverview() {
+  graph3D.cameraPosition({ x: 0, y: 0, z: OVERVIEW_DISTANCE }, { x: 0, y: 0, z: 0 }, 900);
+}
+
+// Clicking the background releases the selection, so the rotation resumes
+async function clearSelection() {
+  if (selectedNodeId === null) return;
+  selectedNodeId = null;
+  animatedNodes.clear();
+  graph3D.nodeThreeObject(n => createConstellationNode(n));
+  graph3D.linkColor(graph3D.linkColor());
+  graph3D.linkWidth(graph3D.linkWidth());
+  document.getElementById('file-selector').value = '';
+  document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
+  showOverview();
+  await refreshContext(null);
 }
 
 function rebuildVisibleGraph() {
@@ -385,9 +499,13 @@ async function initGraph() {
     .linkDirectionalParticleWidth(1.1)
     .linkDirectionalParticleSpeed(0.005)
     .linkDirectionalParticleColor(() => '#1ba9c4')
-    .onNodeClick(node => inspectNode(node));
+    .onNodeClick(node => inspectNode(node))
+    .onNodeHover(node => { isHovering = Boolean(node); })
+    .onBackgroundClick(() => clearSelection());
 
   buildSpatialEnvironment(graph3D.scene());
+  graphObject = graph3D.scene().children.find(o => typeof o.graphData === 'function') || null;
+  graph3D.cameraPosition({ z: OVERVIEW_DISTANCE });
 
   // Gentle bloom; its strength follows the heartbeat
   const bloomPass = new UnrealBloomPass(
@@ -400,13 +518,25 @@ async function initGraph() {
 
   // Heartbeat + shape morphing + slow orbital rotation loop
   const clock = new THREE.Clock();
+  let previous = 0;
   function animateSpace() {
     requestAnimationFrame(animateSpace);
     const time = clock.getElapsedTime();
+    const delta = Math.min(time - previous, 0.1);
+    previous = time;
     const beat = heartbeat(time);
 
     animatedNodes.forEach(item => animateNode(item, time));
     bloomPass.strength = 0.25 + beat * 0.25;
+
+    // Spin the whole structure; it pauses on hover or while a node is selected
+    if (graphObject && !isHovering && selectedNodeId === null) {
+      graphObject.rotation.y += SPIN_SPEED * delta;
+    }
+    if (spatialBackdrop) {
+      spatialBackdrop.userData.dome.rotation.y += 0.05 * delta;
+      animateHalo(spatialBackdrop.userData.halo, graph3D.camera(), time, beat);
+    }
 
     spatialBackdrop?.userData?.rings?.forEach((ring, idx) => {
       ring.rotation.z += 0.0008 * (idx % 2 === 0 ? 1 : -1);
@@ -463,7 +593,7 @@ document.getElementById('btn-lang').addEventListener('click', async () => {
 });
 
 document.getElementById('btn-fit').addEventListener('click', () => {
-  if (graph3D) graph3D.zoomToFit(600, 60);
+  if (graph3D) showOverview();
 });
 
 document.getElementById('cypher-presets').addEventListener('change', e => {

@@ -154,8 +154,50 @@ class ContextGraphEngine:
             {"repo_name": repo_name, "limit": limit},
         )
 
-    def build_prompt_context(self, repo_name: str, limit: int = 5) -> str:
-        """Genera un bloque compacto de contexto relacional listo para inyectar en un LLM."""
+    def get_blast_radius(self, file_path: str, limit: int = 5) -> dict:
+        """
+        Calcula el radio de impacto (Blast Radius) de un archivo en 2 saltos:
+        1) Otros archivos modificados históricamente en los mismos commits (co-ocurrencia).
+        2) Decisiones arquitectónicas vigentes que aplican directamente al archivo.
+        """
+        coupled = self._run(
+            """
+            MATCH (target:File {path: $path})<-[:MODIFIED]-(c:Commit)-[:MODIFIED]->(other:File)
+            WHERE other.path <> $path
+            RETURN other.path AS file,
+                   other.extension AS ext,
+                   count(DISTINCT c) AS co_commits
+            ORDER BY co_commits DESC
+            LIMIT $limit
+            """,
+            {"path": file_path, "limit": limit},
+        )
+
+        decisions = self._run(
+            """
+            MATCH (d:Decision)-[:APPLIES_TO]->(target:File {path: $path})
+            OPTIONAL MATCH (s:Session)-[:MADE_DECISION]->(d)
+            RETURN d.id AS id,
+                   d.title AS title,
+                   d.rationale AS rationale,
+                   s.title AS session
+            """,
+            {"path": file_path},
+        )
+
+        return {
+            "target_file": file_path,
+            "coupled_files": coupled,
+            "active_decisions": decisions,
+        }
+
+    def build_prompt_context(
+        self,
+        repo_name: str,
+        focus_file: str | None = None,
+        limit: int = 5,
+    ) -> str:
+        """Genera un bloque compacto (<200 tokens) de contexto relacional para un LLM."""
         hotspots = self.get_file_hotspots(repo_name, limit=limit)
         decisions = self._run(
             """
@@ -178,6 +220,21 @@ class ContextGraphEngine:
                 lines.append(
                     f"- {h['file']} ({h['commit_count']} commits, {h['decision_count']} decisions)"
                 )
+
+        if focus_file:
+            blast = self.get_blast_radius(focus_file, limit=limit)
+            lines.append(f"Blast Radius for [{focus_file}]:")
+            if blast["coupled_files"]:
+                for cf in blast["coupled_files"]:
+                    lines.append(
+                        f"- Coupled with {cf['file']} ({cf['co_commits']} shared commits)"
+                    )
+            else:
+                lines.append("- No co-modified files recorded yet.")
+            if blast["active_decisions"]:
+                for ad in blast["active_decisions"]:
+                    lines.append(f"- Guardrail [{ad['id']}]: {ad['title']}")
+
         return "\n".join(lines)
 
     def export_full_graph(self) -> dict:

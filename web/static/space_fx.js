@@ -1,0 +1,511 @@
+import * as THREE from 'https://esm.sh/three@0.187.0';
+import {
+  ACCENT,
+  ACCENT_RGB,
+  CORE_NODE,
+  ACTIVE_PARENT_ID,
+  getNodeColor
+} from './config.js';
+import { isConnected } from './graph_tree.js';
+
+export const OVERVIEW_DISTANCE = 390;
+export const SPIN_SPEED = 0.04;
+export const SETTLE_SECONDS = 2.2;
+
+export const animatedNodes = new Map();
+
+// Additive translucent materials so links blend like fine energy filaments instead of solid tubes
+const linkMaterial = (color, opacity) => new THREE.MeshBasicMaterial({
+  color,
+  transparent: true,
+  opacity,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false
+});
+
+export const LINK_MATERIALS = {
+  active: linkMaterial('#38bdf8', 0.48),     // luminous filament when connected to selected node
+  idle: linkMaterial('#46afe1', 0.16),       // subtle structural tether
+  lateral: linkMaterial('#22d3ee', 0.14),    // lateral co-occurrence link
+  dimmed: linkMaterial('#38bdf8', 0.05)      // background links when another node is focused
+};
+
+// ---- Glow & Procedural Geometry ----
+const glowTextureCache = {};
+
+function getGlowTexture(hexColor) {
+  if (glowTextureCache[hexColor]) return glowTextureCache[hexColor];
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0.0, hexColor + '99');
+  gradient.addColorStop(0.30, hexColor + '40');
+  gradient.addColorStop(0.65, hexColor + '10');
+  gradient.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  glowTextureCache[hexColor] = texture;
+  return texture;
+}
+
+const BEAT_PERIOD = 2.4;
+const SHAPE_HOLD = 6.0;
+const SHAPE_MORPH = 2.4;
+
+export function heartbeat(time) {
+  const x = (((time / BEAT_PERIOD) % 1) + 1) % 1;
+  const bump = (center, width) => Math.exp(-(((x - center) / width) ** 2));
+  return Math.min(1, bump(0.18, 0.07) + 0.6 * bump(0.40, 0.09));
+}
+
+const EDGE_COUNT = 30;
+const CORE_TEMPLATE = new THREE.IcosahedronGeometry(1, 3);
+
+function describeShape(solid) {
+  const raw = new THREE.EdgesGeometry(solid).attributes.position.array;
+  const segments = [];
+  for (let i = 0; i < raw.length; i += 6) {
+    let a = [raw[i], raw[i + 1], raw[i + 2]];
+    let b = [raw[i + 3], raw[i + 4], raw[i + 5]];
+    if (a[1] > b[1]) [a, b] = [b, a];
+    segments.push([...a, ...b]);
+  }
+  const key = e => Math.round((e[1] + e[4]) * 2) * 10 + Math.atan2(e[2] + e[5], e[0] + e[3]);
+  segments.sort((m, n) => key(m) - key(n));
+  const edges = new Float32Array(EDGE_COUNT * 6);
+  for (let i = 0; i < EDGE_COUNT; i++) {
+    edges.set(segments[Math.floor(i * segments.length / EDGE_COUNT)], i * 6);
+  }
+
+  const flat = solid.index ? solid.toNonIndexed() : solid;
+  const p = flat.attributes.position;
+  const planes = [];
+  for (let i = 0; i < p.count; i += 3) {
+    const triangle = new THREE.Triangle(
+      new THREE.Vector3().fromBufferAttribute(p, i),
+      new THREE.Vector3().fromBufferAttribute(p, i + 1),
+      new THREE.Vector3().fromBufferAttribute(p, i + 2)
+    );
+    const plane = triangle.getPlane(new THREE.Plane());
+    planes.push({ normal: plane.normal, distance: -plane.constant });
+  }
+  const sphere = CORE_TEMPLATE.attributes.position;
+  const core = new Float32Array(sphere.count * 3);
+  const dir = new THREE.Vector3();
+  for (let i = 0; i < sphere.count; i++) {
+    dir.fromBufferAttribute(sphere, i).normalize();
+    let radius = Infinity;
+    planes.forEach(f => {
+      const facing = dir.dot(f.normal);
+      if (facing > 1e-6) radius = Math.min(radius, f.distance / facing);
+    });
+    core.set([dir.x * radius, dir.y * radius, dir.z * radius], i * 3);
+  }
+  return { edges, core };
+}
+
+const SHAPES = [
+  new THREE.IcosahedronGeometry(1, 0),
+  new THREE.OctahedronGeometry(1.1, 0),
+  new THREE.BoxGeometry(1.3, 1.3, 1.3),
+  new THREE.TetrahedronGeometry(1.25, 0),
+  new THREE.DodecahedronGeometry(1, 0)
+].map(describeShape);
+
+function morphInto(attribute, from, to, mix) {
+  const out = attribute.array;
+  for (let i = 0; i < out.length; i++) out[i] = from[i] + (to[i] - from[i]) * mix;
+  attribute.needsUpdate = true;
+}
+
+export function createConstellationNode(node, selectedNodeId = null) {
+  const isSelected = node.id === selectedNodeId;
+  const color = getNodeColor(node);
+  const group = new THREE.Group();
+
+  const baseRadius = node.group === 'Core' ? 7.5 : (node.group === 'Repository' ? 5.2 : 4.2);
+  const radius = baseRadius * (isSelected ? 1.25 : 1);
+
+  const wireGeo = new THREE.BufferGeometry();
+  wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(EDGE_COUNT * 6), 3));
+  const coreGeo = new THREE.BufferGeometry();
+  coreGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SHAPES[0].core.length), 3));
+
+  const wireMat = new THREE.LineBasicMaterial({ color, transparent: true, depthFunc: THREE.LessDepth });
+  const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false });
+  const wire = new THREE.LineSegments(wireGeo, wireMat);
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  wire.frustumCulled = false;
+  core.frustumCulled = false;
+  const body = new THREE.Group();
+  body.add(wire, core);
+  group.add(body);
+
+  const spriteMat = new THREE.SpriteMaterial({
+    map: getGlowTexture(color),
+    transparent: true,
+    opacity: node.group === 'Core' ? 0.55 : 0.25,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const sprite = new THREE.Sprite(spriteMat);
+  group.add(sprite);
+
+  let miniOrbit = null;
+  if (node.enterable || node.group === 'Repository' || node.group === 'Subsystem' || node.group === 'Folder') {
+    miniOrbit = new THREE.Group();
+    const ringGeo = new THREE.RingGeometry(baseRadius * 1.45, baseRadius * 1.55, 48);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = Math.PI * 0.35;
+    miniOrbit.add(ring);
+
+    const moonGeo = new THREE.SphereGeometry(0.45, 8, 8);
+    const moonMat = new THREE.MeshBasicMaterial({ color });
+    [0, Math.PI].forEach(ang => {
+      const moon = new THREE.Mesh(moonGeo, moonMat);
+      moon.position.set(Math.cos(ang) * baseRadius * 1.5, 0, Math.sin(ang) * baseRadius * 1.5);
+      miniOrbit.add(moon);
+    });
+    group.add(miniOrbit);
+  }
+
+  const seed = [...String(node.id)].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+
+  animatedNodes.set(node.id, {
+    node,
+    body,
+    wireGeo,
+    coreGeo,
+    wireMat,
+    coreMat,
+    sprite,
+    spriteMat,
+    baseRadius,
+    radius,
+    baseHalo: radius * (node.group === 'Core' ? 4.8 : 3.8),
+    isSelected,
+    seed,
+    flash: 0,
+    miniOrbit,
+    firstShape: node.group === 'Core' ? 4 : (node.group === 'Repository' ? 0 : 2)
+  });
+
+  return group;
+}
+
+export function updateNodeSelectionVisuals(selectedNodeId) {
+  animatedNodes.forEach((item, id) => {
+    const selected = id === selectedNodeId;
+    item.isSelected = selected;
+    item.radius = item.baseRadius * (selected ? 1.25 : 1);
+    item.baseHalo = item.radius * (item.node.group === 'Core' ? 4.8 : 3.8);
+    if (selected) item.flash = 0.8;
+  });
+}
+
+export function animateNode(item, time, delta) {
+  const dist = Math.hypot(item.node.x || 0, item.node.y || 0, item.node.z || 0);
+  const beat = heartbeat(time - dist * 0.006);
+  item.flash = Math.max(0, item.flash - delta * 1.8);
+
+  const local = time + (item.seed % 17) * 0.37;
+  const cycle = Math.floor(local / SHAPE_HOLD);
+  const into = local - cycle * SHAPE_HOLD;
+  let mix = Math.max(0, (into - (SHAPE_HOLD - SHAPE_MORPH)) / SHAPE_MORPH);
+  mix = mix * mix * mix * (mix * (mix * 6 - 15) + 10);
+
+  const from = SHAPES[(item.firstShape + cycle) % SHAPES.length];
+  const to = SHAPES[(item.firstShape + cycle + 1) % SHAPES.length];
+  morphInto(item.wireGeo.attributes.position, from.edges, to.edges, mix);
+  morphInto(item.coreGeo.attributes.position, from.core, to.core, mix);
+
+  item.body.scale.setScalar(item.radius * (1 + beat * 0.14 + item.flash * 0.18));
+  item.body.rotation.set(time * 0.12, time * 0.24 + item.seed, 0);
+  item.wireMat.opacity = (item.isSelected || item.node.group === 'Core') ? 0.95 : Math.min(1, 0.55 + beat * 0.3 + item.flash * 0.4);
+  item.coreMat.opacity = (item.isSelected ? 0.25 : 0.08 + beat * 0.08) + item.flash * 0.18;
+
+  item.spriteMat.opacity = Math.min(0.85, (item.node.group === 'Core' ? 0.36 : (item.isSelected ? 0.36 : 0.14)) + beat * 0.22 + item.flash * 0.30);
+  const halo = item.baseHalo * (0.92 + beat * 0.22 + item.flash * 0.35);
+  item.sprite.scale.set(halo, halo, 1);
+
+  if (item.miniOrbit) item.miniOrbit.rotation.y = time * 0.9 + item.seed;
+}
+
+// ---- Comets ----
+const TRAVEL_TIME = 2.0;
+const COMET_SIZE = 2.2;
+const TRAIL_LENGTH = 5;
+let commsGroup = null;
+let comets = [];
+let bursts = [];
+
+export function initCommsGroup(parentObject) {
+  commsGroup = new THREE.Group();
+  parentObject.add(commsGroup);
+  return commsGroup;
+}
+
+function createComet(link, offset, color) {
+  const dots = [];
+  for (let i = 0; i < TRAIL_LENGTH; i++) {
+    const fade = 1 - i / TRAIL_LENGTH;
+    const dot = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: getGlowTexture(color), transparent: true, opacity: fade * 0.6,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    dot.scale.setScalar(i === 0 ? COMET_SIZE : COMET_SIZE * 0.65 * fade);
+    dot.raycast = () => {};
+    commsGroup.add(dot);
+    dots.push(dot);
+  }
+  return { link, dots, progress: -offset };
+}
+
+function removeComet(comet) {
+  comet.dots.forEach(d => { commsGroup.remove(d); d.material.dispose(); });
+}
+
+export function resetComets(links) {
+  if (!commsGroup) return;
+  [...comets, ...bursts].forEach(removeComet);
+  bursts = [];
+  comets = links
+    .filter(l => !l.lateral)
+    .map((link, i) => createComet(link, (i * 0.29) % 1, ACCENT));
+}
+
+function moveComet(comet, step) {
+  const before = comet.progress;
+  comet.progress += step;
+  const { source, target } = comet.link;
+  const ready = typeof source === 'object' && source.x !== undefined && target.x !== undefined;
+  comet.dots.forEach((dot, i) => {
+    const t = comet.progress - i * 0.024;
+    dot.visible = ready && t > 0 && t < 1;
+    if (!dot.visible) return;
+    const e = t * t * (3 - 2 * t);
+    dot.position.set(
+      source.x + (target.x - source.x) * e,
+      source.y + (target.y - source.y) * e,
+      source.z + (target.z - source.z) * e
+    );
+  });
+  const arrived = ready && before < 1 && comet.progress >= 1;
+  if (arrived) {
+    const item = animatedNodes.get(target.id);
+    if (item) item.flash = 1;
+  }
+  return arrived;
+}
+
+export function animateComets(delta) {
+  const step = delta / TRAVEL_TIME;
+  comets.forEach(c => {
+    moveComet(c, step);
+    if (c.progress > 1.5) c.progress = -0.3;
+  });
+  bursts = bursts.filter(c => {
+    moveComet(c, step * 1.8);
+    if (c.progress < 1.3) return true;
+    removeComet(c);
+    return false;
+  });
+}
+
+export function fireSynapticBurst(graph3D, nodeId) {
+  if (!commsGroup || !graph3D) return;
+  graph3D.graphData().links
+    .filter(l => isConnected(l, nodeId))
+    .forEach(l => {
+      const [source, target] = l.source.id === nodeId ? [l.source, l.target] : [l.target, l.source];
+      [0, 0.18, 0.36].forEach(offset => bursts.push(createComet({ source, target }, offset, '#c4f4fa')));
+    });
+}
+
+// ---- Orbits: Unified constellation around active center ----
+const ORBIT_SPEED = 0.16;
+
+export function animateOrbits(graph3D, delta) {
+  const nodes = graph3D.graphData().nodes;
+  const primaryNodes = nodes.filter(n => n.id !== CORE_NODE.id && n.id !== ACTIVE_PARENT_ID && n.group !== 'Decision');
+  const decisionNodes = nodes.filter(n => n.group === 'Decision');
+
+  nodes.forEach(n => {
+    if (n.x === undefined) return;
+    if (n.id === CORE_NODE.id || n.id === ACTIVE_PARENT_ID) {
+      n.fx = 0;
+      n.fy = 0;
+      n.fz = 0;
+      return;
+    }
+    if (!n.orbit) {
+      const seed = [...String(n.id)].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+      const isOuterDecision = n.group === 'Decision' && primaryNodes.length > 0;
+      const ringList = isOuterDecision ? decisionNodes : primaryNodes;
+      const ringIdx = Math.max(0, ringList.indexOf(n));
+      const angle0 = (ringIdx / Math.max(1, ringList.length)) * Math.PI * 2 + (isOuterDecision ? Math.PI / 6 : 0);
+      const radius = isOuterDecision ? 78 : 56;
+      const offset = new THREE.Vector3(
+        Math.cos(angle0) * radius,
+        Math.sin(seed) * (isOuterDecision ? 22 : 18),
+        Math.sin(angle0) * radius
+      );
+      n.orbit = {
+        offset,
+        axis: new THREE.Vector3(Math.sin(seed) * 0.25, 1, Math.cos(seed) * 0.25).normalize(),
+        speed: isOuterDecision ? ORBIT_SPEED * 0.75 : ORBIT_SPEED
+      };
+    }
+    n.orbit.angle = (n.orbit.angle || 0) + n.orbit.speed * delta;
+    const p = n.orbit.offset.clone().applyAxisAngle(n.orbit.axis, n.orbit.angle);
+    n.fx = p.x;
+    n.fy = p.y;
+    n.fz = p.z;
+  });
+}
+
+// ---- Spatial Dome & Halo ----
+const HALO_RADIUS = 128;
+
+function createRimTexture() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  const g = ctx.createRadialGradient(c, c, 0, c, c, c);
+  g.addColorStop(0.0, `rgba(${ACCENT_RGB}, 0)`);
+  g.addColorStop(0.50, `rgba(${ACCENT_RGB}, 0.02)`);
+  g.addColorStop(0.72, `rgba(${ACCENT_RGB}, 0.30)`);
+  g.addColorStop(0.82, `rgba(${ACCENT_RGB}, 0.10)`);
+  g.addColorStop(1.0, `rgba(${ACCENT_RGB}, 0)`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  return new THREE.CanvasTexture(canvas);
+}
+
+function buildHalo() {
+  const halo = new THREE.Group();
+  const flat = opacity => new THREE.MeshBasicMaterial({
+    color: ACCENT, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false
+  });
+  const arc = (radius, width, start, length, material) => new THREE.Mesh(
+    new THREE.RingGeometry(radius - width / 2, radius + width / 2, 96, 1, start, length),
+    material
+  );
+
+  const rim = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: createRimTexture(), transparent: true, opacity: 0.5,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  }));
+  rim.scale.setScalar((115 / 0.72) * 2);
+  halo.add(rim);
+
+  const thick = new THREE.Group();
+  const thickMat = flat(0.50);
+  thick.add(arc(HALO_RADIUS, 3.2, Math.PI * 0.22, Math.PI * 0.56, thickMat));
+  thick.add(arc(HALO_RADIUS, 3.2, Math.PI * 1.22, Math.PI * 0.56, thickMat));
+
+  const thin = new THREE.Group();
+  const thinMat = flat(0.42);
+  thin.add(arc(HALO_RADIUS + 8, 0.9, Math.PI * 0.80, Math.PI * 0.55, thinMat));
+  thin.add(arc(HALO_RADIUS + 8, 0.9, Math.PI * 1.80, Math.PI * 0.55, thinMat));
+
+  const dashed = new THREE.Group();
+  const dashMat = flat(0.38);
+  const dashes = 48;
+  for (let i = 0; i < dashes; i++) {
+    const step = (Math.PI * 2) / dashes;
+    dashed.add(arc(HALO_RADIUS + 18, 0.9, i * step, step * 0.55, dashMat));
+  }
+
+  const dots = new THREE.Group();
+  const dotGeo = new THREE.CircleGeometry(2.4, 20);
+  const dotMat = flat(0.80);
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2 + 0.3;
+    const dot = new THREE.Mesh(dotGeo, dotMat);
+    dot.position.set(Math.cos(angle) * (HALO_RADIUS + 27), Math.sin(angle) * (HALO_RADIUS + 27), 0);
+    dots.add(dot);
+  }
+
+  halo.add(thick, thin, dashed, dots);
+  halo.userData = { rim, thick, thin, dashed, dots };
+  return halo;
+}
+
+export function animateHalo(halo, camera, time, beat) {
+  halo.quaternion.copy(camera.quaternion);
+  halo.scale.setScalar(1 + beat * 0.025);
+  const { rim, thick, thin, dashed, dots } = halo.userData;
+  rim.material.opacity = 0.20 + beat * 0.24;
+  thick.rotation.z = time * 0.35;
+  thin.rotation.z = -time * 0.55;
+  dashed.rotation.z = time * 0.08;
+  dots.rotation.z = -time * 0.18;
+}
+
+export function buildSpatialEnvironment(scene) {
+  const spatialBackdrop = new THREE.Group();
+
+  const starCount = 500;
+  const positions = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount * 3; i++) {
+    positions[i] = (Math.random() - 0.5) * 650;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const starMat = new THREE.PointsMaterial({
+    color: 0x52aee0,
+    size: 1.0,
+    transparent: true,
+    opacity: 0.3
+  });
+  spatialBackdrop.add(new THREE.Points(starGeo, starMat));
+
+  const domeGeo = new THREE.IcosahedronGeometry(115, 2);
+  const domeWire = new THREE.EdgesGeometry(domeGeo);
+  const domeMat = new THREE.LineBasicMaterial({
+    color: 0x24688a,
+    transparent: true,
+    opacity: 0.18
+  });
+  const dome = new THREE.LineSegments(domeWire, domeMat);
+  spatialBackdrop.add(dome);
+  spatialBackdrop.userData.dome = dome;
+
+  const ringConfigs = [
+    { radius: 56, tiltX: 1.35, tiltY: 0.20, color: 0x2fb8cc, opacity: 0.20 },
+    { radius: 90, tiltX: 0.72, tiltY: -0.45, color: 0x6d6fe0, opacity: 0.14 }
+  ];
+
+  spatialBackdrop.userData.rings = ringConfigs.map(cfg => {
+    const ringGeo = new THREE.RingGeometry(cfg.radius - 0.25, cfg.radius + 0.25, 128);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: cfg.color,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: cfg.opacity
+    });
+    const mesh = new THREE.Mesh(ringGeo, ringMat);
+    mesh.rotation.set(cfg.tiltX, cfg.tiltY, 0);
+    spatialBackdrop.add(mesh);
+    return mesh;
+  });
+
+  spatialBackdrop.userData.halo = buildHalo();
+  spatialBackdrop.add(spatialBackdrop.userData.halo);
+
+  scene.add(spatialBackdrop);
+  return spatialBackdrop;
+}

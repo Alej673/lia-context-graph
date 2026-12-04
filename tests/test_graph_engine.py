@@ -1,0 +1,199 @@
+import subprocess
+import sys
+from pathlib import Path
+import pytest
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+SRC_DIR = ROOT_DIR / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from graph_engine import ContextGraphEngine
+from git_ingestor import ingest_git_repo
+
+
+@pytest.fixture
+def engine(tmp_path: Path):
+    db_file = tmp_path / "test_graph.rl"
+    eng = ContextGraphEngine(str(db_file))
+    yield eng
+    eng.close()
+
+
+def test_merge_idempotency(engine: ContextGraphEngine):
+    """Recording identical sessions, commits, and files twice must not create duplicates."""
+    for _ in range(2):
+        engine.register_session("sess_01", "Core Sprint", "Test idempotency")
+        engine.link_session_repo("sess_01", "demo-repo", branch="main")
+        engine.record_commit(
+            session_id="sess_01",
+            repo_name="demo-repo",
+            commit_hash="abc1234",
+            message="feat: initial engine",
+            timestamp="2026-12-04T10:00:00+00:00",
+            files=["src/engine.py", "src/utils.py"],
+        )
+
+    graph = engine.export_full_graph()
+    # Expected: 1 Session, 1 Repository, 1 Commit, 1 Folder (src), 2 Files = 6 nodes
+    assert len(graph["nodes"]) == 6
+    groups = [n["group"] for n in graph["nodes"]]
+    assert groups.count("Session") == 1
+    assert groups.count("Repository") == 1
+    assert groups.count("Commit") == 1
+    assert groups.count("Folder") == 1
+    assert groups.count("File") == 2
+
+
+def test_disk_persistence_across_reconnections(tmp_path: Path):
+    """Data persisted in single-file .rl mode must survive closing and reopening."""
+    db_file = tmp_path / "persisted.rl"
+
+    eng1 = ContextGraphEngine(str(db_file))
+    eng1.register_session("sess_persist", "Persistence Check")
+    eng1.link_session_repo("sess_persist", "lia-context-graph")
+    eng1.record_commit(
+        "sess_persist",
+        "lia-context-graph",
+        "111aaaa",
+        "feat: persist graph",
+        "2026-12-04T11:00:00+00:00",
+        ["src/graph_engine.py"],
+    )
+    eng1.record_decision(
+        "dec_single_file",
+        "sess_persist",
+        "Single-file Relate mode",
+        "Zero-friction portability",
+        ["src/graph_engine.py"],
+    )
+    eng1.close()
+
+    assert db_file.exists()
+
+    eng2 = ContextGraphEngine(str(db_file))
+    try:
+        impact = eng2.get_file_impact("src/graph_engine.py")
+        assert len(impact) == 1
+        assert "feat: persist graph" in impact[0]["commits"]
+        assert "Single-file Relate mode" in impact[0]["decisions"]
+    finally:
+        eng2.close()
+
+
+def test_blast_radius_two_hop_cooccurrence(engine: ContextGraphEngine):
+    """2-hop Blast Radius must detect co-modified files and active architectural guardrails."""
+    engine.register_session("sess_br", "Blast Radius Test")
+    engine.link_session_repo("sess_br", "lia-context-graph")
+
+    engine.record_commit(
+        "sess_br",
+        "lia-context-graph",
+        "c100001",
+        "feat: core + api",
+        "2026-12-04T12:00:00+00:00",
+        ["src/graph_engine.py", "web/app.py"],
+    )
+    engine.record_commit(
+        "sess_br",
+        "lia-context-graph",
+        "c100002",
+        "fix: core + api + ui",
+        "2026-12-04T12:30:00+00:00",
+        ["src/graph_engine.py", "web/app.py", "web/static/app.js"],
+    )
+    engine.record_decision(
+        "dec_lock",
+        "sess_br",
+        "Thread-safe lock",
+        "Protect concurrent FastAPI requests",
+        ["src/graph_engine.py"],
+    )
+
+    blast = engine.get_blast_radius("src/graph_engine.py")
+    assert blast["target_file"] == "src/graph_engine.py"
+
+    coupled_map = {item["file"]: item["co_commits"] for item in blast["coupled_files"]}
+    assert coupled_map["web/app.py"] == 2
+    assert coupled_map["web/static/app.js"] == 1
+
+    decision_ids = [d["id"] for d in blast["active_decisions"]]
+    assert "dec_lock" in decision_ids
+
+
+def test_file_hotspots_ranking(engine: ContextGraphEngine):
+    """Hotspots query must rank files by commit and decision frequency."""
+    engine.register_session("sess_hs", "Hotspot Test")
+    engine.link_session_repo("sess_hs", "repo-hs")
+
+    engine.record_commit("sess_hs", "repo-hs", "h1", "c1", "2026-12-04T13:00:00+00:00", ["hot.py", "cold.py"])
+    engine.record_commit("sess_hs", "repo-hs", "h2", "c2", "2026-12-04T13:10:00+00:00", ["hot.py"])
+
+    hotspots = engine.get_file_hotspots("repo-hs", limit=5)
+    assert hotspots[0]["file"] == "hot.py"
+    assert hotspots[0]["commit_count"] == 2
+    assert hotspots[1]["file"] == "cold.py"
+    assert hotspots[1]["commit_count"] == 1
+
+
+def test_build_prompt_context_compact_and_bilingual(engine: ContextGraphEngine):
+    """Prompt context must stay compact (<200 words) and support both EN and ES."""
+    engine.register_session("sess_ctx", "Context Budget Test")
+    engine.link_session_repo("sess_ctx", "lia-context-graph")
+    engine.record_commit(
+        "sess_ctx",
+        "lia-context-graph",
+        "ctx001",
+        "feat: router",
+        "2026-12-04T14:00:00+00:00",
+        ["core/intenciones.py", "api.py"],
+    )
+    engine.record_decision(
+        "dec_vram",
+        "sess_ctx",
+        "Cap context budget",
+        "Preserve num_ctx=4096 headroom on 6GB VRAM",
+        ["core/intenciones.py"],
+    )
+
+    ctx_en = engine.build_prompt_context("lia-context-graph", focus_file="core/intenciones.py", lang="en")
+    ctx_es = engine.build_prompt_context("lia-context-graph", focus_file="core/intenciones.py", lang="es")
+
+    assert "[CONNECTED GRAPH CONTEXT | Repo: lia-context-graph]" in ctx_en
+    assert "Blast Radius for [core/intenciones.py]:" in ctx_en
+    assert "[CONTEXTO CONECTADO DE GRAFO | Repo: lia-context-graph]" in ctx_es
+    assert "Radio de Impacto para [core/intenciones.py]:" in ctx_es
+    # Ensure compact token budget suitable for local 4096-context LLMs
+    assert len(ctx_en.split()) < 180
+
+
+def test_git_ingestor_filters_noise_files(engine: ContextGraphEngine, tmp_path: Path):
+    """Real Git ingestion must capture clean source files and ignore .pyc/__pycache__."""
+    repo_dir = tmp_path / "mini_repo"
+    repo_dir.mkdir()
+
+    subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test Dev"], cwd=repo_dir, check=True)
+
+    (repo_dir / "main.py").write_text("print('hello relate')", encoding="utf-8")
+    cache_dir = repo_dir / "__pycache__"
+    cache_dir.mkdir()
+    (cache_dir / "main.cpython-310.pyc").write_bytes(b"\x00\x01\x02")
+
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: add main and cache"], cwd=repo_dir, check=True, capture_output=True)
+
+    count = ingest_git_repo(
+        repo_path=str(repo_dir),
+        engine=engine,
+        session_id="sess_git_test",
+        session_title="Git Ingestor Unit Test",
+        max_commits=5,
+    )
+    assert count == 1
+
+    graph = engine.export_full_graph()
+    file_paths = [n["raw_id"] for n in graph["nodes"] if n["group"] == "File"]
+    assert "main.py" in file_paths
+    assert not any(p.endswith(".pyc") for p in file_paths)

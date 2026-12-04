@@ -1,6 +1,78 @@
 import subprocess
+import sys
 from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
 from graph_engine import ContextGraphEngine
+
+IGNORED_DIR_PARTS = {
+    "__pycache__",
+    "lia_chroma_db",
+    "piper",
+    "vosk",
+    "node_modules",
+    ".git",
+    "venv",
+    ".venv",
+    "temp_audio",
+    "temp_rag",
+    "sfx_colapso",
+    "dist",
+    "build",
+}
+
+IGNORED_DIR_SUBSTRINGS = (
+    "vosk",
+    "piper",
+    "temp_rag",
+    "sfx_colapso",
+    "lia_chroma_db",
+)
+
+IGNORED_EXTENSIONS = {
+    ".pyc",
+    ".pyo",
+    ".bin",
+    ".onnx",
+    ".wav",
+    ".mp3",
+    ".mp4",
+    ".ogg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".ico",
+    ".lock",
+    ".sqlite3",
+    ".db",
+    ".rl",
+    ".exe",
+    ".pdf",
+    ".docx",
+    ".mdl",
+    ".fst",
+}
+
+IGNORED_SUFFIXES = (".onnx.json", ".exe~")
+
+
+def is_clean_source_file(file_path: str) -> bool:
+    if not file_path or '"' in file_path:
+        return False
+    lower_path = file_path.lower()
+    if lower_path.endswith(IGNORED_SUFFIXES):
+        return False
+    p = Path(file_path)
+    if p.suffix.lower() in IGNORED_EXTENSIONS:
+        return False
+    for part in p.parts:
+        lp = part.lower()
+        if lp in IGNORED_DIR_PARTS or any(sub in lp for sub in IGNORED_DIR_SUBSTRINGS):
+            return False
+    return True
 
 
 def ingest_git_repo(
@@ -61,12 +133,18 @@ def ingest_git_repo(
             errors="replace",
             check=True,
         )
-        files = [f.strip() for f in files_res.stdout.splitlines() if f.strip()]
+        files = [
+            f.strip()
+            for f in files_res.stdout.splitlines()
+            if f.strip() and is_clean_source_file(f.strip())
+        ]
+        if not files:
+            continue
+
         engine.record_commit(session_id, repo_name, short_hash, message, timestamp, files)
         ingested += 1
 
     return ingested
-
 
 if __name__ == "__main__":
     engine = ContextGraphEngine("data/lia_graph.rl")

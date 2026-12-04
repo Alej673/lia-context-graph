@@ -73,18 +73,30 @@ class ContextGraphEngine:
         )
         for file_path in files:
             ext = Path(file_path).suffix.lstrip(".") or "plain"
+            parent_dir = Path(file_path).parent.as_posix()
+            folder_path = "." if parent_dir in ("", ".") else parent_dir
+            folder_id = f"{repo_name}:{folder_path}"
+            folder_name = repo_name if folder_path == "." else folder_path
+
             self._run(
                 """
                 MERGE (c:Commit {hash: $hash})
                 MERGE (r:Repository {name: $repo_name})
+                MERGE (fld:Folder {id: $folder_id})
+                ON CREATE SET fld.name = $folder_name, fld.path = $folder_path, fld.repo = $repo_name
                 MERGE (f:File {path: $path})
                 ON CREATE SET f.extension = $ext
                 MERGE (c)-[:MODIFIED]->(f)
+                MERGE (f)-[:IN_FOLDER]->(fld)
+                MERGE (fld)-[:BELONGS_TO]->(r)
                 MERGE (f)-[:BELONGS_TO]->(r)
                 """,
                 {
                     "hash": commit_hash,
                     "repo_name": repo_name,
+                    "folder_id": folder_id,
+                    "folder_name": folder_name,
+                    "folder_path": folder_path,
                     "path": file_path,
                     "ext": ext,
                 },
@@ -260,6 +272,7 @@ class ContextGraphEngine:
         queries = [
             ("Session", "MATCH (n:Session) RETURN n.id AS id, n.title AS label, n.goal AS meta"),
             ("Repository", "MATCH (n:Repository) RETURN n.name AS id, n.name AS label, n.branch AS meta"),
+            ("Folder", "MATCH (n:Folder) RETURN n.id AS id, n.name AS label, n.repo AS meta"),
             ("Commit", "MATCH (n:Commit) RETURN n.hash AS id, n.message AS label, n.timestamp AS meta"),
             ("File", "MATCH (n:File) RETURN n.path AS id, n.path AS label, n.extension AS meta"),
             ("Decision", "MATCH (n:Decision) RETURN n.id AS id, n.title AS label, n.rationale AS meta"),
@@ -284,9 +297,10 @@ class ContextGraphEngine:
             ("Session", "Repository", "MATCH (a:Session)-[r:WORKS_ON]->(b:Repository) RETURN a.id AS src, b.name AS dst, type(r) AS rel"),
             ("Session", "Commit", "MATCH (a:Session)-[r:RECORDED]->(b:Commit) RETURN a.id AS src, b.hash AS dst, type(r) AS rel"),
             ("Commit", "File", "MATCH (a:Commit)-[r:MODIFIED]->(b:File) RETURN a.hash AS src, b.path AS dst, type(r) AS rel"),
-            ("File", "Repository", "MATCH (a:File)-[r:BELONGS_TO]->(b:Repository) RETURN a.path AS src, b.name AS dst, type(r) AS rel"),
             ("Session", "Decision", "MATCH (a:Session)-[r:MADE_DECISION]->(b:Decision) RETURN a.id AS src, b.id AS dst, type(r) AS rel"),
             ("Decision", "File", "MATCH (a:Decision)-[r:APPLIES_TO]->(b:File) RETURN a.id AS src, b.path AS dst, type(r) AS rel"),
+            ("File", "Folder", "MATCH (a:File)-[r:IN_FOLDER]->(b:Folder) RETURN a.path AS src, b.id AS dst, type(r) AS rel"),
+            ("Folder", "Repository", "MATCH (a:Folder)-[r:BELONGS_TO]->(b:Repository) RETURN a.id AS src, b.name AS dst, type(r) AS rel"),
         ]
 
         links = []

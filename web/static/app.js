@@ -2,57 +2,484 @@ import * as THREE from 'https://esm.sh/three@0.187.0';
 import ForceGraph3D from 'https://esm.sh/3d-force-graph@1.76.0?deps=three@0.187.0';
 import { UnrealBloomPass } from 'https://esm.sh/three@0.187.0/examples/jsm/postprocessing/UnrealBloomPass.js';
 
+// Role-based palette avoiding blue saturation against the #080c14 / #22d3ee dome
 const GROUP_COLORS = {
-  Session: '#22d3ee',     // L-IA cyan (session pulse)
-  Repository: '#94a3b8',  // Soft slate (central core, no white blowout)
-  Commit: '#6366f1',      // Deep indigo (history)
-  File: '#38bdf8',        // Ice blue (source code)
-  Decision: '#fb7185'     // Alert pink/red (guardrails)
+  Core: '#00f2fe',        // L-IA Core (cyan)
+  Repository: '#e2e8f0',  // Git Repositories (pearl white)
+  Subsystem: '#a855f7',   // Cognitive Subsystems (violet)
+  Folder: '#f59e0b',      // Source Code Folders (amber/gold)
+  File: '#10b981',        // Files / Data & Test accent (emerald)
+  Decision: '#fb7185'     // Architectural Decisions / Guardrails (rose)
+};
+const ACCENT = '#22d3ee';
+const ACCENT_RGB = '34, 211, 238';
+const GROUP_ORDER = ['Core', 'Repository', 'Subsystem', 'Folder', 'File', 'Decision'];
+const GROUP_BADGE_CLASS = {
+  Core: 'badge-core',
+  Repository: 'badge-repo',
+  Subsystem: 'badge-subsystem',
+  Folder: 'badge-folder',
+  File: 'badge-file',
+  Decision: 'badge-decision'
+};
+const DATA_TEST_PATTERN = /(^|[\/\\:._"-])(data|test|tests|pruebas|spec|specs|rag|temp_rag|chroma|vosk|sfx|model|models|fixtures|seed|store|vram|db|sqlite)([\/\\:._"-]|$)/i;
+const DATA_FILE_EXT_PATTERN = /\.(json|csv|rl|db|sqlite|sqlite3)$/i;
+
+function isDataOrTestModule(node) {
+  const haystack = `${node.raw_id || ''} ${node.label || ''}`;
+  if (DATA_TEST_PATTERN.test(haystack)) return true;
+  if (node.group === 'File' && DATA_FILE_EXT_PATTERN.test(node.raw_id || node.label || '')) return true;
+  return false;
+}
+
+function getNodeColor(node) {
+  if (node.group === 'Core') return '#00f2fe';
+  if (node.group === 'Subsystem') return '#a855f7';
+  if (node.group === 'Folder' || node.group === 'File') {
+    return isDataOrTestModule(node) ? '#10b981' : '#f59e0b';
+  }
+  return GROUP_COLORS[node.group] || '#94a3b8';
+}
+
+const CORE_NODE = {
+  id: 'Core:L-IA',
+  raw_id: 'L-IA',
+  label: 'L-IA',
+  group: 'Core',
+  description_en: 'Central AI Orchestrator & Communicator. Coordinates local/cloud inference, episodic graph memory, voice pipelines, and system sensors.',
+  description_es: 'Orquestador y Comunicador Central de IA. Coordina inferencia local/nube, memoria episódica en grafo, voz y sensores del sistema.',
+  enterable: false
+};
+
+// Ecosystem subsystems connected to L-IA so Level 0 feels like a unified living organism
+const ECOSYSTEM_SUBSYSTEMS = [
+  {
+    id: 'Subsystem:RAG-Memory',
+    raw_id: 'RAG-Memory',
+    label: 'ChromaDB Vector RAG',
+    group: 'Subsystem',
+    description_en: 'Semantic vector store for unstructured documents and conversational recall. Complements the Relate structural graph.',
+    description_es: 'Almacén vectorial semántico para documentos y recuerdo conversacional. Complementa el grafo estructural de Relate.',
+    enterable: true,
+    virtualChildren: [
+      { id: 'Virt:Chroma-Store', raw_id: 'chroma_db', label: 'Vector Embeddings Store', group: 'Folder', meta: 'RAG-Memory', desc_en: 'Persistent semantic chunks indexed for similarity retrieval.', desc_es: 'Fragmentos semánticos persistentes indexados por similitud.' },
+      { id: 'Virt:Context-Merger', raw_id: 'context_fusion', label: 'Hybrid Context Fusion', group: 'Decision', meta: 'RAG-Memory', desc_en: 'Merges top-K vector hits with 2-hop Relate graph guardrails.', desc_es: 'Combina resultados vectoriales con guardrails de 2 saltos de Relate.' }
+    ]
+  },
+  {
+    id: 'Subsystem:Hybrid-Router',
+    raw_id: 'Hybrid-Router',
+    label: 'Hybrid Semáforo Router',
+    group: 'Subsystem',
+    description_en: 'Task complexity router balancing local Ollama models (Gemma 2 9B, 6GB VRAM) with cloud Gemini APIs.',
+    description_es: 'Enrutador por complejidad que balancea modelos locales Ollama (Gemma 2 9B, 6GB VRAM) con APIs cloud Gemini.',
+    enterable: true,
+    virtualChildren: [
+      { id: 'Virt:Regex-FastPath', raw_id: 'intenciones_regex', label: 'Deterministic Regex Guard', group: 'Decision', meta: 'Hybrid-Router', desc_en: 'Zero-latency local intent routing for OS & IoT commands.', desc_es: 'Enrutamiento determinista de cero latencia para comandos de SO e IoT.' },
+      { id: 'Virt:VRAM-Budget', raw_id: 'num_ctx_4096', label: '6GB VRAM Context Cap', group: 'Folder', meta: 'Hybrid-Router', desc_en: 'Enforces <200-token graph blocks inside num_ctx=4096.', desc_es: 'Asegura bloques de grafo <200 tokens dentro de num_ctx=4096.' }
+    ]
+  },
+  {
+    id: 'Subsystem:Go-Sensors',
+    raw_id: 'Go-Sensors',
+    label: 'Go System Sensors',
+    group: 'Subsystem',
+    description_en: 'Compiled low-latency Go microservices (sensor.exe) monitoring file indexing, workspace changes, and Git diffs.',
+    description_es: 'Microservicios compilados en Go (sensor.exe) de baja latencia para indexación de archivos y diffs de Git.',
+    enterable: true,
+    virtualChildren: [
+      { id: 'Virt:Git-Watcher', raw_id: 'git_diff_sensor', label: 'Git Diff & Commit Watcher', group: 'Folder', meta: 'Go-Sensors', desc_en: 'Streams workspace file mutations to the Relate ingestor.', desc_es: 'Envía mutaciones de archivos del workspace al ingestor Relate.' },
+      { id: 'Virt:File-Indexer', raw_id: 'fast_file_index', label: 'Compiled File Indexer', group: 'Decision', meta: 'Go-Sensors', desc_en: 'Native Go binary replacing heavy Python filesystem scans.', desc_es: 'Binario nativo en Go que reemplaza escaneos pesados en Python.' }
+    ]
+  }
+];
+
+const REPO_DESCRIPTIONS = {
+  'L-IA': {
+    en: 'Main hybrid desktop AI assistant codebase (Python FastAPI, voice STT/TTS, Tuya IoT, React/Tauri UI).',
+    es: 'Código base principal del asistente de escritorio híbrido L-IA (Python FastAPI, voz STT/TTS, IoT Tuya, interfaz React/Tauri).'
+  },
+  'lia-context-graph': {
+    en: 'Embedded Relate (Neo4j) episodic memory engine, Git commit ingestor, 2-hop Blast Radius analyzer, and 3D HUD.',
+    es: 'Motor embebido de memoria episódica sobre Relate (Neo4j), ingestor de commits Git, analizador de Blast Radius y HUD 3D.'
+  }
 };
 
 const I18N = {
   en: {
     subtitle: 'Single-file embedded graph powered by <strong>Relate by Neo4j</strong> (<code>data/lia_graph.rl</code>)',
-    inspector: 'Selected Node & Blast Radius',
+    inspector: 'Selected Constellation Node',
     prompt: 'LLM Prompt Context Output',
     cypher: 'Live Cypher Explorer',
+    cypherResultLabel: 'JSON Result',
+    clearBtn: 'Close / Clear',
     runBtn: 'Execute Cypher Query',
-    placeholder: 'Click any 3D node (or pick a <strong>File</strong> above) to fly to it and inspect its 2-hop Blast Radius.',
+    backBtn: '← Back',
+    backTitle: 'Go back one level',
+    rootBadge: 'ROOT',
+    rootToast: 'Root level reached: L-IA Ecosystem',
+    placeholder: 'Click a node to inspect it, double-click a module to enter, or double-click empty space / press Esc to go back.',
     pickFile: 'Inspect file...',
-    coupled: 'Co-modified Files',
-    guardrails: 'Active Guardrails',
-    none: 'None'
+    dblClickHint: 'Double-click node to enter · Double-click canvas or Esc to return',
+    modulesLabel: 'Subfolders',
+    filesLabel: 'Tracked Files',
+    coupledLabel: 'Coupled',
+    guardrailsLabel: 'Guardrails',
+    blastTitle: '2-Hop Blast Radius',
+    ecosystemRoot: 'L-IA Ecosystem',
+    levelTag: 'Level',
+    none: 'None',
+    groups: {
+      Core: 'L-IA Core',
+      Repository: 'Repository',
+      Subsystem: 'Subsystem',
+      Folder: 'Folder',
+      File: 'File',
+      Decision: 'Decision'
+    }
   },
   es: {
     subtitle: 'Grafo embebido en archivo único sobre <strong>Relate by Neo4j</strong> (<code>data/lia_graph.rl</code>)',
-    inspector: 'Nodo Seleccionado y Radio de Impacto',
+    inspector: 'Nodo de Constelación Seleccionado',
     prompt: 'Contexto Generado para el LLM',
     cypher: 'Explorador Cypher en Vivo',
+    cypherResultLabel: 'Resultado JSON',
+    clearBtn: 'Cerrar / Limpiar',
     runBtn: 'Ejecutar Consulta Cypher',
-    placeholder: 'Haz clic en cualquier nodo 3D (o elige un <strong>Archivo</strong> arriba) para enfocarlo y ver su radio de impacto.',
+    backBtn: '← Volver',
+    backTitle: 'Regresar un nivel',
+    rootBadge: 'ROOT',
+    rootToast: 'Nivel raíz alcanzado: Ecosistema L-IA',
+    placeholder: 'Haz clic en un nodo para inspeccionarlo, doble clic para entrar o doble clic en el fondo / Esc para regresar.',
     pickFile: 'Inspeccionar archivo...',
-    coupled: 'Archivos Co-modificados',
-    guardrails: 'Decisiones Activas',
-    none: 'Ninguno'
+    dblClickHint: 'Doble clic en el nodo para entrar · Doble clic al fondo o Esc para volver',
+    modulesLabel: 'Subcarpetas',
+    filesLabel: 'Archivos Rastreados',
+    coupledLabel: 'Acoplados',
+    guardrailsLabel: 'Guardrails',
+    blastTitle: 'Radio de Impacto (2 saltos)',
+    ecosystemRoot: 'Ecosistema L-IA',
+    levelTag: 'Nivel',
+    none: 'Ninguno',
+    groups: {
+      Core: 'Núcleo L-IA',
+      Repository: 'Repositorio',
+      Subsystem: 'Subsistema',
+      Folder: 'Carpeta',
+      File: 'Archivo',
+      Decision: 'Decisión'
+    }
   }
 };
 
 let currentLang = 'en';
-let currentFocusFile = null;
 let selectedNodeId = null;
-let allNodes = [];
-let allLinks = [];
+let rawGraphData = { nodes: [], links: [] };
+let level0Nodes = [];
+let level0Links = [];
 let graph3D = null;
-const activeGroups = new Set(['Session', 'Repository', 'Commit', 'File', 'Decision']);
 
-// Escape graph data before injecting it as HTML
+// Navigation stack: [] => Level 0, [repo/subsystem] => Level 1, [repo, folder] => Level 2
+let navStack = [];
+let currentLevelNodes = [];
+let currentLevelLinks = [];
+let activeRepoName = 'lia-context-graph';
+const activeGroups = new Set(GROUP_ORDER);
+
+const ACTIVE_PARENT_ID = 'Core:ActiveParent';
+const DOUBLE_CLICK_MS = 320;
+let lastNodeClick = { id: null, time: 0 };
+let lastBgClickTime = 0;
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 }
 
-// Subtle radial texture for crisp, non-blinding core illumination
+function buildLevel0Constellation(data) {
+  const folderRepoMap = new Map(
+    data.nodes.filter(n => n.group === 'Folder').map(f => [f.id, f.meta])
+  );
+
+  const repos = data.nodes.filter(n => n.group === 'Repository').map(repo => {
+    const folders = data.nodes.filter(n => n.group === 'Folder' && n.meta === repo.raw_id);
+    const inFolders = data.links.filter(
+      l => l.type === 'IN_FOLDER' && folderRepoMap.get(l.target) === repo.raw_id
+    ).length;
+    const fileCount = inFolders || data.links.filter(
+      l => l.type === 'BELONGS_TO' && l.target === repo.id && String(l.source).startsWith('File:')
+    ).length;
+    const desc = REPO_DESCRIPTIONS[repo.raw_id] || {
+      en: `Code repository (${repo.raw_id}) indexed into Relate episodic memory.`,
+      es: `Repositorio de código (${repo.raw_id}) indexado en la memoria episódica Relate.`
+    };
+    return {
+      ...repo,
+      description_en: desc.en,
+      description_es: desc.es,
+      folderCount: folders.length,
+      fileCount,
+      enterable: folders.length > 0 || fileCount > 0
+    };
+  });
+
+  const subsystems = ECOSYSTEM_SUBSYSTEMS.map(sub => ({
+    ...sub,
+    enterable: Boolean(sub.virtualChildren && sub.virtualChildren.length > 0)
+  }));
+
+  level0Nodes = [CORE_NODE, ...repos, ...subsystems];
+
+  const links = [];
+  [...repos, ...subsystems].forEach(node => {
+    links.push({ source: CORE_NODE.id, target: node.id, type: 'ORCHESTRATES' });
+  });
+  if (repos.some(r => r.id === 'Repository:L-IA')) {
+    links.push({ source: 'Subsystem:Hybrid-Router', target: 'Repository:L-IA', type: 'ROUTES' });
+    links.push({ source: 'Subsystem:Go-Sensors', target: 'Repository:L-IA', type: 'MONITORS' });
+    links.push({ source: 'Subsystem:RAG-Memory', target: 'Repository:L-IA', type: 'RECALLS' });
+  }
+  if (repos.some(r => r.id === 'Repository:lia-context-graph')) {
+    links.push({ source: 'Subsystem:RAG-Memory', target: 'Repository:lia-context-graph', type: 'COMPLEMENTS' });
+    links.push({ source: 'Subsystem:Go-Sensors', target: 'Repository:lia-context-graph', type: 'FEEDS_DIFFS' });
+  }
+  level0Links = links;
+}
+
+function getLinkEndpointId(endpoint) {
+  return typeof endpoint === 'object' && endpoint !== null ? endpoint.id : endpoint;
+}
+
+function stripLayoutProps(node) {
+  const { x, y, z, vx, vy, vz, fx, fy, fz, orbit, index, ...clean } = node;
+  return clean;
+}
+
+function buildLevel0View() {
+  return {
+    level: 0,
+    title: I18N[currentLang].ecosystemRoot,
+    repoName: 'lia-context-graph',
+    nodes: level0Nodes.map(n => ({ ...stripLayoutProps(n) })),
+    links: level0Links.map(l => ({
+      source: getLinkEndpointId(l.source),
+      target: getLinkEndpointId(l.target),
+      type: l.type
+    }))
+  };
+}
+
+function buildLevel1View(parentNode) {
+  const cleanParent = stripLayoutProps(parentNode);
+  const centerNode = { ...cleanParent, id: ACTIVE_PARENT_ID, group: 'Core', enterable: false };
+  const children = [];
+  const links = [];
+
+  if (parentNode.group === 'Repository') {
+    const folders = rawGraphData.nodes
+      .filter(n => n.group === 'Folder' && n.meta === parentNode.raw_id)
+      .map(f => {
+        const fileCount = rawGraphData.links.filter(
+          l => l.type === 'IN_FOLDER' && getLinkEndpointId(l.target) === f.id
+        ).length;
+        return {
+          ...stripLayoutProps(f),
+          fileCount,
+          repoName: parentNode.raw_id,
+          enterable: fileCount > 0,
+          description_en: `Module folder '${f.label}' containing ${fileCount} tracked source file(s).`,
+          description_es: `Carpeta de módulo '${f.label}' con ${fileCount} archivo(s) fuente rastreados.`
+        };
+      });
+
+    if (folders.length > 0) {
+      children.push(...folders);
+      const folderIds = new Set(folders.map(f => f.id));
+      const fileToFolders = new Map();
+
+      rawGraphData.links.forEach(l => {
+        if (l.type !== 'IN_FOLDER') return;
+        const src = getLinkEndpointId(l.source);
+        const tgt = getLinkEndpointId(l.target);
+        if (folderIds.has(tgt)) {
+          if (!fileToFolders.has(src)) fileToFolders.set(src, new Set());
+          fileToFolders.get(src).add(tgt);
+        }
+      });
+
+      const decisionFolderPairs = new Set();
+      const matchedDecisionIds = new Set();
+
+      rawGraphData.links.forEach(l => {
+        if (l.type !== 'APPLIES_TO') return;
+        const decId = getLinkEndpointId(l.source);
+        const fileId = getLinkEndpointId(l.target);
+        const targetFolders = fileToFolders.get(fileId);
+        if (!targetFolders) return;
+        matchedDecisionIds.add(decId);
+        targetFolders.forEach(folderId => decisionFolderPairs.add(`${decId}__${folderId}`));
+      });
+
+      const decisions = rawGraphData.nodes
+        .filter(n => n.group === 'Decision' && matchedDecisionIds.has(n.id))
+        .map(d => ({
+          ...stripLayoutProps(d),
+          repoName: parentNode.raw_id,
+          enterable: false,
+          description_en: d.meta || d.label,
+          description_es: d.meta || d.label
+        }));
+
+      children.push(...decisions);
+      folders.forEach(f => links.push({ source: centerNode.id, target: f.id, type: 'CONTAINS' }));
+      decisions.forEach(d => links.push({ source: centerNode.id, target: d.id, type: 'GUARDRAIL' }));
+      decisionFolderPairs.forEach(pair => {
+        const [decId, folderId] = pair.split('__');
+        links.push({ source: decId, target: folderId, type: 'APPLIES_TO' });
+      });
+    } else {
+      // Fallback if repository has direct BELONGS_TO files with no Folder nodes
+      const directFileIds = new Set(
+        rawGraphData.links
+          .filter(l => l.type === 'BELONGS_TO' && getLinkEndpointId(l.target) === parentNode.id && String(getLinkEndpointId(l.source)).startsWith('File:'))
+          .map(l => getLinkEndpointId(l.source))
+      );
+      const files = rawGraphData.nodes
+        .filter(n => n.group === 'File' && directFileIds.has(n.id))
+        .map(f => ({
+          ...stripLayoutProps(f),
+          label: f.raw_id.split('/').pop() || f.raw_id,
+          repoName: parentNode.raw_id,
+          enterable: false,
+          description_en: `Tracked source file (${f.raw_id}).`,
+          description_es: `Archivo fuente rastreado (${f.raw_id}).`
+        }));
+      children.push(...files);
+      files.forEach(f => links.push({ source: centerNode.id, target: f.id, type: 'CONTAINS' }));
+    }
+  } else if (parentNode.virtualChildren) {
+    parentNode.virtualChildren.forEach(vc => {
+      children.push({
+        ...vc,
+        enterable: false,
+        description_en: vc.desc_en,
+        description_es: vc.desc_es
+      });
+      links.push({ source: centerNode.id, target: vc.id, type: 'CONTAINS' });
+    });
+  }
+
+  return {
+    level: 1,
+    title: parentNode.label,
+    repoName: parentNode.group === 'Repository' ? parentNode.raw_id : activeRepoName,
+    nodes: [centerNode, ...children],
+    links
+  };
+}
+
+function buildLevel2View(folderNode, repoName) {
+  const cleanFolder = stripLayoutProps(folderNode);
+  const centerNode = { ...cleanFolder, id: ACTIVE_PARENT_ID, group: 'Core', enterable: false };
+
+  const fileIds = new Set(
+    rawGraphData.links
+      .filter(l => l.type === 'IN_FOLDER' && getLinkEndpointId(l.target) === folderNode.id)
+      .map(l => getLinkEndpointId(l.source))
+  );
+
+  const files = rawGraphData.nodes
+    .filter(n => n.group === 'File' && fileIds.has(n.id))
+    .map(f => ({
+      ...stripLayoutProps(f),
+      label: f.raw_id.split('/').pop() || f.raw_id,
+      repoName,
+      enterable: false,
+      description_en: `Source file '${f.raw_id}' (${f.meta || 'plain'}). Click to load 2-hop Blast Radius.`,
+      description_es: `Archivo fuente '${f.raw_id}' (${f.meta || 'plain'}). Haz clic para cargar su Blast Radius.`
+    }));
+
+  const decisionLinks = rawGraphData.links.filter(
+    l => l.type === 'APPLIES_TO' && fileIds.has(getLinkEndpointId(l.target))
+  );
+  const decisionIds = new Set(decisionLinks.map(l => getLinkEndpointId(l.source)));
+  const decisions = rawGraphData.nodes
+    .filter(n => n.group === 'Decision' && decisionIds.has(n.id))
+    .map(d => ({
+      ...stripLayoutProps(d),
+      repoName,
+      enterable: false,
+      description_en: d.meta || d.label,
+      description_es: d.meta || d.label
+    }));
+
+  const commitToFiles = new Map();
+  const decisionToFiles = new Map();
+
+  rawGraphData.links.forEach(l => {
+    const src = getLinkEndpointId(l.source);
+    const tgt = getLinkEndpointId(l.target);
+    if (!fileIds.has(tgt)) return;
+    if (l.type === 'MODIFIED') {
+      if (!commitToFiles.has(src)) commitToFiles.set(src, new Set());
+      commitToFiles.get(src).add(tgt);
+    } else if (l.type === 'APPLIES_TO') {
+      if (!decisionToFiles.has(src)) decisionToFiles.set(src, new Set());
+      decisionToFiles.get(src).add(tgt);
+    }
+  });
+
+  const pairMap = new Map();
+  const addCoupledPairs = (groupMap, kind) => {
+    groupMap.forEach(groupFiles => {
+      const arr = [...groupFiles].sort();
+      for (let i = 0; i < arr.length; i++) {
+        for (let j = i + 1; j < arr.length; j++) {
+          const key = `${arr[i]}__${arr[j]}`;
+          if (!pairMap.has(key)) {
+            pairMap.set(key, { source: arr[i], target: arr[j], sharedCommits: 0, sharedDecisions: 0 });
+          }
+          const entry = pairMap.get(key);
+          if (kind === 'commit') entry.sharedCommits += 1;
+          else entry.sharedDecisions += 1;
+        }
+      }
+    });
+  };
+  addCoupledPairs(commitToFiles, 'commit');
+  addCoupledPairs(decisionToFiles, 'decision');
+
+  const lateralLinks = [...pairMap.values()].map(p => ({
+    source: p.source,
+    target: p.target,
+    type: 'COUPLED',
+    lateral: true,
+    sharedCommits: p.sharedCommits,
+    sharedDecisions: p.sharedDecisions
+  }));
+
+  const links = [
+    ...files.map(f => ({ source: centerNode.id, target: f.id, type: 'CONTAINS' })),
+    ...decisions.map(d => ({ source: centerNode.id, target: d.id, type: 'GUARDRAIL' })),
+    ...decisionLinks.map(l => ({
+      source: getLinkEndpointId(l.source),
+      target: getLinkEndpointId(l.target),
+      type: 'APPLIES_TO'
+    })),
+    ...lateralLinks
+  ];
+
+  return {
+    level: 2,
+    title: folderNode.label,
+    repoName,
+    nodes: [centerNode, ...files, ...decisions],
+    links
+  };
+}
+
+// ---- Glow & Procedural Geometry ----
 const glowTextureCache = {};
 
 function getGlowTexture(hexColor) {
@@ -77,122 +504,324 @@ function getGlowTexture(hexColor) {
   return texture;
 }
 
-// Animated nodes indexed by id, so filters don't stop their animation
 const animatedNodes = new Map();
 let spatialBackdrop = null;
 
-// Heartbeat settings
-const BEAT_PERIOD = 2.4;    // seconds per heartbeat (lower = faster)
-const SHAPE_HOLD = 4.8;     // seconds each shape stays before changing
-const SHAPE_MORPH = 1.2;    // seconds the shape transition lasts
+const BEAT_PERIOD = 2.4;
+const SHAPE_HOLD = 6.0;
+const SHAPE_MORPH = 2.4;
 
-// Double pulse "lub-dub", returns 0..1
 function heartbeat(time) {
   const x = (((time / BEAT_PERIOD) % 1) + 1) % 1;
   const bump = (center, width) => Math.exp(-(((x - center) / width) ** 2));
   return Math.min(1, bump(0.18, 0.07) + 0.6 * bump(0.40, 0.09));
 }
 
-// Unit-radius geometric shapes, shared between all nodes
+const EDGE_COUNT = 30;
+const CORE_TEMPLATE = new THREE.IcosahedronGeometry(1, 3);
+
+function describeShape(solid) {
+  const raw = new THREE.EdgesGeometry(solid).attributes.position.array;
+  const segments = [];
+  for (let i = 0; i < raw.length; i += 6) {
+    let a = [raw[i], raw[i + 1], raw[i + 2]];
+    let b = [raw[i + 3], raw[i + 4], raw[i + 5]];
+    if (a[1] > b[1]) [a, b] = [b, a];
+    segments.push([...a, ...b]);
+  }
+  const key = e => Math.round((e[1] + e[4]) * 2) * 10 + Math.atan2(e[2] + e[5], e[0] + e[3]);
+  segments.sort((m, n) => key(m) - key(n));
+  const edges = new Float32Array(EDGE_COUNT * 6);
+  for (let i = 0; i < EDGE_COUNT; i++) {
+    edges.set(segments[Math.floor(i * segments.length / EDGE_COUNT)], i * 6);
+  }
+
+  const flat = solid.index ? solid.toNonIndexed() : solid;
+  const p = flat.attributes.position;
+  const planes = [];
+  for (let i = 0; i < p.count; i += 3) {
+    const triangle = new THREE.Triangle(
+      new THREE.Vector3().fromBufferAttribute(p, i),
+      new THREE.Vector3().fromBufferAttribute(p, i + 1),
+      new THREE.Vector3().fromBufferAttribute(p, i + 2)
+    );
+    const plane = triangle.getPlane(new THREE.Plane());
+    planes.push({ normal: plane.normal, distance: -plane.constant });
+  }
+  const sphere = CORE_TEMPLATE.attributes.position;
+  const core = new Float32Array(sphere.count * 3);
+  const dir = new THREE.Vector3();
+  for (let i = 0; i < sphere.count; i++) {
+    dir.fromBufferAttribute(sphere, i).normalize();
+    let radius = Infinity;
+    planes.forEach(f => {
+      const facing = dir.dot(f.normal);
+      if (facing > 1e-6) radius = Math.min(radius, f.distance / facing);
+    });
+    core.set([dir.x * radius, dir.y * radius, dir.z * radius], i * 3);
+  }
+  return { edges, core };
+}
+
 const SHAPES = [
   new THREE.IcosahedronGeometry(1, 0),
   new THREE.OctahedronGeometry(1.1, 0),
   new THREE.BoxGeometry(1.3, 1.3, 1.3),
   new THREE.TetrahedronGeometry(1.25, 0),
   new THREE.DodecahedronGeometry(1, 0)
-].map(solid => ({ solid, edges: new THREE.EdgesGeometry(solid) }));
+].map(describeShape);
 
-// One layer = wireframe + dim translucent core
-function createShapeLayer(color) {
-  const wireMat = new THREE.LineBasicMaterial({ color, transparent: true });
-  const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false });
-  const wire = new THREE.LineSegments(SHAPES[0].edges, wireMat);
-  const core = new THREE.Mesh(SHAPES[0].solid, coreMat);
-  const root = new THREE.Group();
-  root.add(wire, core);
-  return { root, wire, core, wireMat, coreMat };
+function morphInto(attribute, from, to, mix) {
+  const out = attribute.array;
+  for (let i = 0; i < out.length; i++) out[i] = from[i] + (to[i] - from[i]) * mix;
+  attribute.needsUpdate = true;
 }
 
 function createConstellationNode(node) {
   const isSelected = node.id === selectedNodeId;
-  const color = GROUP_COLORS[node.group] || '#64748b';
+  const color = getNodeColor(node);
   const group = new THREE.Group();
 
-  const radius = (node.group === 'Repository' ? 3.8 : (node.group === 'Decision' ? 2.8 : 2.1))
-    * (isSelected ? 1.35 : 1);
+  const baseRadius = node.group === 'Core' ? 7.5 : (node.group === 'Repository' ? 5.2 : 4.2);
+  const radius = baseRadius * (isSelected ? 1.25 : 1);
 
-  // Two layers to cross-fade between the current and the next shape
-  const layers = [createShapeLayer(color), createShapeLayer(color)];
-  layers.forEach(l => group.add(l.root));
+  const wireGeo = new THREE.BufferGeometry();
+  wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(EDGE_COUNT * 6), 3));
+  const coreGeo = new THREE.BufferGeometry();
+  coreGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SHAPES[0].core.length), 3));
 
-  // Soft halo
+  const wireMat = new THREE.LineBasicMaterial({ color, transparent: true, depthFunc: THREE.LessDepth });
+  const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false });
+  const wire = new THREE.LineSegments(wireGeo, wireMat);
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  wire.frustumCulled = false;
+  core.frustumCulled = false;
+  const body = new THREE.Group();
+  body.add(wire, core);
+  group.add(body);
+
   const spriteMat = new THREE.SpriteMaterial({
     map: getGlowTexture(color),
     transparent: true,
-    opacity: 0.2,
+    opacity: node.group === 'Core' ? 0.55 : 0.25,
     blending: THREE.AdditiveBlending,
     depthWrite: false
   });
   const sprite = new THREE.Sprite(spriteMat);
   group.add(sprite);
 
-  // Stable offset per node, so they don't all change shape at once
+  let miniOrbit = null;
+  if (node.enterable || node.group === 'Repository' || node.group === 'Subsystem' || node.group === 'Folder') {
+    miniOrbit = new THREE.Group();
+    const ringGeo = new THREE.RingGeometry(baseRadius * 1.45, baseRadius * 1.55, 48);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = Math.PI * 0.35;
+    miniOrbit.add(ring);
+
+    const moonGeo = new THREE.SphereGeometry(0.45, 8, 8);
+    const moonMat = new THREE.MeshBasicMaterial({ color });
+    [0, Math.PI].forEach(ang => {
+      const moon = new THREE.Mesh(moonGeo, moonMat);
+      moon.position.set(Math.cos(ang) * baseRadius * 1.5, 0, Math.sin(ang) * baseRadius * 1.5);
+      miniOrbit.add(moon);
+    });
+    group.add(miniOrbit);
+  }
+
   const seed = [...String(node.id)].reduce((acc, c) => acc + c.charCodeAt(0), 0);
 
   animatedNodes.set(node.id, {
     node,
-    layers,
+    body,
+    wireGeo,
+    coreGeo,
+    wireMat,
+    coreMat,
     sprite,
     spriteMat,
+    baseRadius,
     radius,
-    baseHalo: radius * 3.6,
+    baseHalo: radius * (node.group === 'Core' ? 4.8 : 3.8),
     isSelected,
     seed,
-    // Decisions start as octahedrons, as before
-    firstShape: node.group === 'Decision' ? 1 : seed % SHAPES.length
+    flash: 0,
+    miniOrbit,
+    firstShape: node.group === 'Core' ? 4 : (node.group === 'Repository' ? 0 : 2)
   });
 
   return group;
 }
 
-function animateNode(item, time) {
-  // The beat travels outward from the center like a wave
+function updateSelectionVisuals() {
+  animatedNodes.forEach((item, id) => {
+    const selected = id === selectedNodeId;
+    item.isSelected = selected;
+    item.radius = item.baseRadius * (selected ? 1.25 : 1);
+    item.baseHalo = item.radius * (item.node.group === 'Core' ? 4.8 : 3.8);
+    if (selected) item.flash = 0.8;
+  });
+  if (graph3D) {
+    graph3D.linkColor(graph3D.linkColor());
+    graph3D.linkWidth(graph3D.linkWidth());
+  }
+}
+
+function animateNode(item, time, delta) {
   const dist = Math.hypot(item.node.x || 0, item.node.y || 0, item.node.z || 0);
   const beat = heartbeat(time - dist * 0.006);
+  item.flash = Math.max(0, item.flash - delta * 1.8);
 
   const local = time + (item.seed % 17) * 0.37;
   const cycle = Math.floor(local / SHAPE_HOLD);
   const into = local - cycle * SHAPE_HOLD;
   let mix = Math.max(0, (into - (SHAPE_HOLD - SHAPE_MORPH)) / SHAPE_MORPH);
-  mix = mix * mix * (3 - 2 * mix); // smoothstep
+  mix = mix * mix * mix * (mix * (mix * 6 - 15) + 10);
 
-  item.layers.forEach((layer, i) => {
-    const shape = SHAPES[(item.firstShape + cycle + i) % SHAPES.length];
-    layer.wire.geometry = shape.edges;
-    layer.core.geometry = shape.solid;
+  const from = SHAPES[(item.firstShape + cycle) % SHAPES.length];
+  const to = SHAPES[(item.firstShape + cycle + 1) % SHAPES.length];
+  morphInto(item.wireGeo.attributes.position, from.edges, to.edges, mix);
+  morphInto(item.coreGeo.attributes.position, from.core, to.core, mix);
 
-    const weight = i === 0 ? 1 - mix : mix;
-    const size = item.radius * (1 + beat * 0.12) * (i === 0 ? 1 + mix * 0.35 : 0.55 + mix * 0.45);
-    layer.root.visible = weight > 0.01;
-    layer.root.scale.setScalar(size);
-    layer.root.rotation.set(time * 0.12 + i * mix, time * 0.24 + item.seed, 0);
-    layer.wireMat.opacity = weight * (item.isSelected ? 0.95 : 0.5 + beat * 0.35);
-    layer.coreMat.opacity = weight * (item.isSelected ? 0.22 : 0.05 + beat * 0.10);
-  });
+  item.body.scale.setScalar(item.radius * (1 + beat * 0.14 + item.flash * 0.18));
+  item.body.rotation.set(time * 0.12, time * 0.24 + item.seed, 0);
+  item.wireMat.opacity = (item.isSelected || item.node.group === 'Core') ? 0.95 : Math.min(1, 0.55 + beat * 0.3 + item.flash * 0.4);
+  item.coreMat.opacity = (item.isSelected ? 0.25 : 0.08 + beat * 0.08) + item.flash * 0.18;
 
-  item.spriteMat.opacity = (item.isSelected ? 0.40 : 0.12) + beat * 0.28;
-  const halo = item.baseHalo * (0.9 + beat * 0.25);
+  item.spriteMat.opacity = Math.min(0.85, (item.node.group === 'Core' ? 0.36 : (item.isSelected ? 0.36 : 0.14)) + beat * 0.22 + item.flash * 0.30);
+  const halo = item.baseHalo * (0.92 + beat * 0.22 + item.flash * 0.35);
   item.sprite.scale.set(halo, halo, 1);
+
+  if (item.miniOrbit) item.miniOrbit.rotation.y = time * 0.9 + item.seed;
 }
 
-// Continuous rotation and the L-IA style halo around the sphere
-const SPIN_SPEED = 0.12;    // graph rotation, radians per second
-const HALO_RADIUS = 128;    // the dome radius is 115
-const OVERVIEW_DISTANCE = 440;
+// ---- Comets ----
+const TRAVEL_TIME = 2.0;
+const COMET_SIZE = 2.2;
+const TRAIL_LENGTH = 5;
+let commsGroup = null;
+let comets = [];
+let bursts = [];
+
+function createComet(link, offset, color) {
+  const dots = [];
+  for (let i = 0; i < TRAIL_LENGTH; i++) {
+    const fade = 1 - i / TRAIL_LENGTH;
+    const dot = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: getGlowTexture(color), transparent: true, opacity: fade * 0.6,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    dot.scale.setScalar(i === 0 ? COMET_SIZE : COMET_SIZE * 0.65 * fade);
+    dot.raycast = () => {};
+    commsGroup.add(dot);
+    dots.push(dot);
+  }
+  return { link, dots, progress: -offset };
+}
+
+function removeComet(comet) {
+  comet.dots.forEach(d => { commsGroup.remove(d); d.material.dispose(); });
+}
+
+function resetComets(links) {
+  if (!commsGroup) return;
+  [...comets, ...bursts].forEach(removeComet);
+  bursts = [];
+  comets = links
+    .filter(l => !l.lateral)
+    .map((link, i) => createComet(link, (i * 0.29) % 1, ACCENT));
+}
+
+function moveComet(comet, step) {
+  const before = comet.progress;
+  comet.progress += step;
+  const { source, target } = comet.link;
+  const ready = typeof source === 'object' && source.x !== undefined && target.x !== undefined;
+  comet.dots.forEach((dot, i) => {
+    const t = comet.progress - i * 0.024;
+    dot.visible = ready && t > 0 && t < 1;
+    if (!dot.visible) return;
+    const e = t * t * (3 - 2 * t);
+    dot.position.set(
+      source.x + (target.x - source.x) * e,
+      source.y + (target.y - source.y) * e,
+      source.z + (target.z - source.z) * e
+    );
+  });
+  const arrived = ready && before < 1 && comet.progress >= 1;
+  if (arrived) {
+    const item = animatedNodes.get(target.id);
+    if (item) item.flash = 1;
+  }
+  return arrived;
+}
+
+function animateComets(delta) {
+  const step = delta / TRAVEL_TIME;
+  comets.forEach(c => {
+    moveComet(c, step);
+    if (c.progress > 1.5) c.progress = -0.3;
+  });
+  bursts = bursts.filter(c => {
+    moveComet(c, step * 1.8);
+    if (c.progress < 1.3) return true;
+    removeComet(c);
+    return false;
+  });
+}
+
+// ---- Orbits: Unified constellation around active center ----
+const ORBIT_SPEED = 0.16;
+const SETTLE_SECONDS = 2.2;
+
+function animateOrbits(delta) {
+  const nodes = graph3D.graphData().nodes;
+  const primaryNodes = nodes.filter(n => n.id !== CORE_NODE.id && n.id !== ACTIVE_PARENT_ID && n.group !== 'Decision');
+  const decisionNodes = nodes.filter(n => n.group === 'Decision');
+
+  nodes.forEach(n => {
+    if (n.x === undefined) return;
+    if (n.id === CORE_NODE.id || n.id === ACTIVE_PARENT_ID) {
+      n.fx = 0;
+      n.fy = 0;
+      n.fz = 0;
+      return;
+    }
+    if (!n.orbit) {
+      const seed = [...String(n.id)].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+      const isOuterDecision = n.group === 'Decision' && primaryNodes.length > 0;
+      const ringList = isOuterDecision ? decisionNodes : primaryNodes;
+      const ringIdx = Math.max(0, ringList.indexOf(n));
+      const angle0 = (ringIdx / Math.max(1, ringList.length)) * Math.PI * 2 + (isOuterDecision ? Math.PI / 6 : 0);
+      const radius = isOuterDecision ? 78 : 56;
+      const offset = new THREE.Vector3(
+        Math.cos(angle0) * radius,
+        Math.sin(seed) * (isOuterDecision ? 22 : 18),
+        Math.sin(angle0) * radius
+      );
+      n.orbit = {
+        offset,
+        axis: new THREE.Vector3(Math.sin(seed) * 0.25, 1, Math.cos(seed) * 0.25).normalize(),
+        speed: isOuterDecision ? ORBIT_SPEED * 0.75 : ORBIT_SPEED
+      };
+    }
+    n.orbit.angle = (n.orbit.angle || 0) + n.orbit.speed * delta;
+    const p = n.orbit.offset.clone().applyAxisAngle(n.orbit.axis, n.orbit.angle);
+    n.fx = p.x;
+    n.fy = p.y;
+    n.fz = p.z;
+  });
+}
+
+// ---- Spatial Dome & Halo ----
+const SPIN_SPEED = 0.04;
+const HALO_RADIUS = 128;
+const OVERVIEW_DISTANCE = 390;
 let isHovering = false;
 let graphObject = null;
 
-// Soft rim of light: transparent in the middle, glowing at the sphere edge
 function createRimTexture() {
   const size = 512;
   const canvas = document.createElement('canvas');
@@ -200,11 +829,11 @@ function createRimTexture() {
   const ctx = canvas.getContext('2d');
   const c = size / 2;
   const g = ctx.createRadialGradient(c, c, 0, c, c, c);
-  g.addColorStop(0.0, 'rgba(34, 211, 238, 0)');
-  g.addColorStop(0.50, 'rgba(34, 211, 238, 0.02)');
-  g.addColorStop(0.72, 'rgba(34, 211, 238, 0.30)');
-  g.addColorStop(0.82, 'rgba(34, 211, 238, 0.10)');
-  g.addColorStop(1.0, 'rgba(34, 211, 238, 0)');
+  g.addColorStop(0.0, `rgba(${ACCENT_RGB}, 0)`);
+  g.addColorStop(0.50, `rgba(${ACCENT_RGB}, 0.02)`);
+  g.addColorStop(0.72, `rgba(${ACCENT_RGB}, 0.30)`);
+  g.addColorStop(0.82, `rgba(${ACCENT_RGB}, 0.10)`);
+  g.addColorStop(1.0, `rgba(${ACCENT_RGB}, 0)`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   return new THREE.CanvasTexture(canvas);
@@ -213,7 +842,7 @@ function createRimTexture() {
 function buildHalo() {
   const halo = new THREE.Group();
   const flat = opacity => new THREE.MeshBasicMaterial({
-    color: 0x22d3ee, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false
+    color: ACCENT, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false
   });
   const arc = (radius, width, start, length, material) => new THREE.Mesh(
     new THREE.RingGeometry(radius - width / 2, radius + width / 2, 96, 1, start, length),
@@ -224,35 +853,30 @@ function buildHalo() {
     map: createRimTexture(), transparent: true, opacity: 0.5,
     blending: THREE.AdditiveBlending, depthWrite: false
   }));
-  // Places the brightest part of the gradient (0.72) on the dome edge
   rim.scale.setScalar((115 / 0.72) * 2);
   halo.add(rim);
 
-  // Two thick arcs, one above and one below
   const thick = new THREE.Group();
-  const thickMat = flat(0.55);
+  const thickMat = flat(0.50);
   thick.add(arc(HALO_RADIUS, 3.2, Math.PI * 0.22, Math.PI * 0.56, thickMat));
   thick.add(arc(HALO_RADIUS, 3.2, Math.PI * 1.22, Math.PI * 0.56, thickMat));
 
-  // Two thin arcs turning the opposite way
   const thin = new THREE.Group();
-  const thinMat = flat(0.5);
+  const thinMat = flat(0.42);
   thin.add(arc(HALO_RADIUS + 8, 0.9, Math.PI * 0.80, Math.PI * 0.55, thinMat));
   thin.add(arc(HALO_RADIUS + 8, 0.9, Math.PI * 1.80, Math.PI * 0.55, thinMat));
 
-  // Dashed ring
   const dashed = new THREE.Group();
-  const dashMat = flat(0.45);
+  const dashMat = flat(0.38);
   const dashes = 48;
   for (let i = 0; i < dashes; i++) {
     const step = (Math.PI * 2) / dashes;
     dashed.add(arc(HALO_RADIUS + 18, 0.9, i * step, step * 0.55, dashMat));
   }
 
-  // Orbiting dots
   const dots = new THREE.Group();
   const dotGeo = new THREE.CircleGeometry(2.4, 20);
-  const dotMat = flat(0.9);
+  const dotMat = flat(0.80);
   for (let i = 0; i < 6; i++) {
     const angle = (i / 6) * Math.PI * 2 + 0.3;
     const dot = new THREE.Mesh(dotGeo, dotMat);
@@ -266,10 +890,10 @@ function buildHalo() {
 }
 
 function animateHalo(halo, camera, time, beat) {
-  halo.quaternion.copy(camera.quaternion); // always faces the viewer
+  halo.quaternion.copy(camera.quaternion);
   halo.scale.setScalar(1 + beat * 0.025);
   const { rim, thick, thin, dashed, dots } = halo.userData;
-  rim.material.opacity = 0.22 + beat * 0.30;
+  rim.material.opacity = 0.20 + beat * 0.24;
   thick.rotation.z = time * 0.35;
   thin.rotation.z = -time * 0.55;
   dashed.rotation.z = time * 0.08;
@@ -280,7 +904,6 @@ function buildSpatialEnvironment(scene) {
   if (spatialBackdrop) return;
   spatialBackdrop = new THREE.Group();
 
-  // Deep starfield dust
   const starCount = 500;
   const positions = new Float32Array(starCount * 3);
   for (let i = 0; i < starCount * 3; i++) {
@@ -289,18 +912,17 @@ function buildSpatialEnvironment(scene) {
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const starMat = new THREE.PointsMaterial({
-    color: 0x38bdf8,
-    size: 1.2,
+    color: 0x52aee0,
+    size: 1.0,
     transparent: true,
-    opacity: 0.45
+    opacity: 0.3
   });
   spatialBackdrop.add(new THREE.Points(starGeo, starMat));
 
-  // Faint outer geodesic dome (spatial containment field)
   const domeGeo = new THREE.IcosahedronGeometry(115, 2);
   const domeWire = new THREE.EdgesGeometry(domeGeo);
   const domeMat = new THREE.LineBasicMaterial({
-    color: 0x1d6f8c,
+    color: 0x24688a,
     transparent: true,
     opacity: 0.18
   });
@@ -308,11 +930,9 @@ function buildSpatialEnvironment(scene) {
   spatialBackdrop.add(dome);
   spatialBackdrop.userData.dome = dome;
 
-  // Closer orbital rings framing the graph
   const ringConfigs = [
-    { radius: 55, tiltX: 1.25, tiltY: 0.25, color: 0x22d3ee, opacity: 0.28 },
-    { radius: 78, tiltX: 0.72, tiltY: -0.45, color: 0x6366f1, opacity: 0.24 },
-    { radius: 102, tiltX: 1.48, tiltY: 0.55, color: 0x38bdf8, opacity: 0.18 }
+    { radius: 56, tiltX: 1.35, tiltY: 0.20, color: 0x2fb8cc, opacity: 0.20 },
+    { radius: 90, tiltX: 0.72, tiltY: -0.45, color: 0x6d6fe0, opacity: 0.14 }
   ];
 
   spatialBackdrop.userData.rings = ringConfigs.map(cfg => {
@@ -336,18 +956,18 @@ function buildSpatialEnvironment(scene) {
 }
 
 function isConnected(link, nodeId) {
-  const src = typeof link.source === 'object' ? link.source.id : link.source;
-  const tgt = typeof link.target === 'object' ? link.target.id : link.target;
+  const src = getLinkEndpointId(link.source);
+  const tgt = getLinkEndpointId(link.target);
   return src === nodeId || tgt === nodeId;
 }
 
 function fireSynapticBurst(nodeId) {
-  if (!graph3D) return;
+  if (!commsGroup || !graph3D) return;
   graph3D.graphData().links
     .filter(l => isConnected(l, nodeId))
     .forEach(l => {
-      // Fire 3 staggered pulses on every connected synapse
-      [0, 140, 280].forEach(delay => setTimeout(() => graph3D.emitParticle(l), delay));
+      const [source, target] = l.source.id === nodeId ? [l.source, l.target] : [l.target, l.source];
+      [0, 0.18, 0.36].forEach(offset => bursts.push(createComet({ source, target }, offset, '#c4f4fa')));
     });
 }
 
@@ -358,130 +978,329 @@ function applyLanguage() {
   document.getElementById('lbl-inspector').textContent = t.inspector;
   document.getElementById('lbl-prompt').textContent = t.prompt;
   document.getElementById('lbl-cypher').textContent = t.cypher;
+  document.getElementById('lbl-cypher-result').textContent = t.cypherResultLabel;
+  document.getElementById('btn-clear-cypher').textContent = t.clearBtn;
   document.getElementById('btn-run-cypher').textContent = t.runBtn;
   const firstOpt = document.querySelector('#file-selector option[value=""]');
   if (firstOpt) firstOpt.textContent = t.pickFile;
+  syncBackControl();
+  renderBreadcrumb();
+  syncFilterBar();
 }
 
-async function refreshContext(focusFile = null) {
-  currentFocusFile = focusFile;
+let toastTimer = null;
+
+function showHudToast(message, durationMs = 2200) {
+  const el = document.getElementById('hud-toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove('visible');
+  }, durationMs);
+}
+
+function syncBackControl() {
+  const btn = document.getElementById('btn-back');
+  if (!btn) return;
+  const t = I18N[currentLang];
+  if (navStack.length === 0) {
+    btn.disabled = true;
+    btn.classList.add('is-root');
+    btn.textContent = t.rootBadge;
+    btn.title = t.rootToast;
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('is-root');
+    btn.textContent = t.backBtn;
+    btn.title = t.backTitle;
+  }
+}
+
+function syncUnloadProtection() {
+  if (navStack.length > 0) {
+    window.onbeforeunload = e => {
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    };
+  } else {
+    window.onbeforeunload = null;
+  }
+}
+
+async function refreshContext(focusFile = null, repoName = activeRepoName) {
   const params = new URLSearchParams({ lang: currentLang });
   if (focusFile) params.set('focus_file', focusFile);
-  const res = await fetch(`/api/context/lia-context-graph?${params.toString()}`);
+  const res = await fetch(`/api/context/${encodeURIComponent(repoName)}?${params.toString()}`);
   if (!res.ok) throw new Error(`Context request failed: ${res.status}`);
   const data = await res.json();
   document.getElementById('prompt-box').textContent = data.prompt_context;
   return data;
 }
 
-function focusCameraOnNode(node) {
-  if (!graph3D || node.x === undefined) return;
-  const distance = 110;
-  const pos = new THREE.Vector3(node.x, node.y, node.z);
-  if (graphObject) pos.applyMatrix4(graphObject.matrixWorld);
-  const distRatio = 1 + distance / (pos.length() || 1);
-  graph3D.cameraPosition(
-    { x: pos.x * distRatio, y: pos.y * distRatio, z: pos.z * distRatio },
-    { x: pos.x, y: pos.y, z: pos.z },
-    900
-  );
+function renderBlastRadiusDetails(filePath, blastRadius) {
+  const t = I18N[currentLang];
+  const br = blastRadius || { coupled_files: [], active_decisions: [] };
+  const coupled = br.coupled_files?.map(c => `${escapeHtml(c.file)} (${c.co_commits}x)`).join(', ') || t.none;
+  const decs = br.active_decisions?.map(d => escapeHtml(d.title)).join(', ') || t.none;
+  document.getElementById('node-details').innerHTML = `
+    <strong>${escapeHtml(t.blastTitle)}:</strong> <code>${escapeHtml(filePath)}</code>
+    <hr style="border-color:#1a273b;margin:8px 0"/>
+    <strong>${escapeHtml(t.coupledLabel)}:</strong> ${coupled}<br/>
+    <strong>${escapeHtml(t.guardrailsLabel)}:</strong> ${decs}
+  `;
 }
 
 async function inspectNode(node) {
   const t = I18N[currentLang];
   selectedNodeId = node.id;
-  focusCameraOnNode(node);
-
-  // Redraw nodes and links for the new selection, then fire the burst
-  if (graph3D) {
-    animatedNodes.clear();
-    graph3D.nodeThreeObject(n => createConstellationNode(n));
-    graph3D.linkColor(graph3D.linkColor());
-    graph3D.linkWidth(graph3D.linkWidth());
-    fireSynapticBurst(node.id);
-  }
-
-  let extraHtml = '';
+  updateSelectionVisuals();
+  fireSynapticBurst(node.id);
 
   if (node.group === 'File') {
-    document.getElementById('file-selector').value = node.raw_id;
-    const ctx = await refreshContext(node.raw_id);
-    const br = ctx.blast_radius;
-    const coupled = br.coupled_files.map(c => `${escapeHtml(c.file)} (${c.co_commits}x)`).join(', ') || t.none;
-    const decs = br.active_decisions.map(d => escapeHtml(d.title)).join(', ') || t.none;
-    extraHtml = `
-      <hr style="border-color:#1a273b;margin:8px 0"/>
-      <strong>${t.coupled}:</strong> ${coupled}<br/>
-      <strong>${t.guardrails}:</strong> ${decs}
-    `;
-  } else {
-    document.getElementById('file-selector').value = '';
-    await refreshContext(null);
+    const selector = document.getElementById('file-selector');
+    if (!selector.hidden) selector.value = node.raw_id;
+    document.getElementById('accordion-prompt').open = true;
+    try {
+      const ctx = await refreshContext(node.raw_id, node.repoName || activeRepoName);
+      if (selectedNodeId === node.id) {
+        renderBlastRadiusDetails(node.raw_id, ctx.blast_radius);
+      }
+    } catch (err) {
+      document.getElementById('node-details').innerHTML = `
+        <strong>File:</strong> <code>${escapeHtml(node.raw_id)}</code>
+        <hr style="border-color:#1a273b;margin:8px 0"/>
+        <span>${escapeHtml(err.message)}</span>
+      `;
+    }
+    return;
   }
 
-  // Ignore stale responses if another node was clicked meanwhile
-  if (selectedNodeId !== node.id) return;
+  const desc = (currentLang === 'es' ? node.description_es : node.description_en) || node.meta || '';
+  let metricsHtml = '';
+  if (node.group === 'Repository') {
+    metricsHtml = `<br/><strong>${t.modulesLabel}:</strong> ${node.folderCount ?? 0} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount ?? 0}`;
+    refreshContext(null, node.raw_id).catch(() => {});
+  } else if (node.group === 'Folder' && typeof node.fileCount === 'number') {
+    metricsHtml = `<br/><strong>${t.filesLabel}:</strong> ${node.fileCount}`;
+  }
+
+  const hintHtml = node.enterable
+    ? `<div class="node-hint">${escapeHtml(t.dblClickHint)}</div>`
+    : '';
 
   document.getElementById('node-details').innerHTML = `
     <strong>Type:</strong> ${escapeHtml(node.group)}<br/>
-    <strong>ID:</strong> <code>${escapeHtml(node.raw_id)}</code><br/>
-    <strong>Label:</strong> ${escapeHtml(node.label)}<br/>
-    <strong>Metadata:</strong> ${escapeHtml(node.meta || 'N/A')}
-    ${extraHtml}
+    <strong>Node:</strong> <code>${escapeHtml(node.label)}</code>
+    ${metricsHtml}
+    <hr style="border-color:#1a273b;margin:8px 0"/>
+    <span>${escapeHtml(desc)}</span>
+    ${hintHtml}
   `;
 }
 
+function renderBreadcrumb() {
+  const t = I18N[currentLang];
+  const crumbBar = document.getElementById('breadcrumb-bar');
+  if (navStack.length === 0) {
+    crumbBar.innerHTML = `<span class="crumb active">${escapeHtml(t.ecosystemRoot)} (${t.levelTag} 0)</span>`;
+    return;
+  }
+
+  const parts = [`<span class="crumb clickable" data-depth="0">${escapeHtml(t.ecosystemRoot)}</span>`];
+  navStack.forEach((frame, idx) => {
+    const depth = idx + 1;
+    const isLast = idx === navStack.length - 1;
+    const label = escapeHtml(frame.node.label);
+    if (isLast) {
+      parts.push(`<span>&rsaquo;</span><span class="crumb active">${label} (${t.levelTag} ${depth})</span>`);
+    } else {
+      parts.push(`<span>&rsaquo;</span><span class="crumb clickable" data-depth="${depth}">${label}</span>`);
+    }
+  });
+
+  crumbBar.innerHTML = parts.join(' ');
+  crumbBar.querySelectorAll('.crumb.clickable').forEach(el => {
+    el.addEventListener('click', () => navigateToDepth(Number(el.dataset.depth)));
+  });
+}
+
+function syncFilterBar() {
+  const filterBar = document.getElementById('filter-bar');
+  const presentGroups = GROUP_ORDER.filter(g => currentLevelNodes.some(n => n.group === g));
+  const labels = I18N[currentLang].groups;
+
+  filterBar.innerHTML = '';
+  presentGroups.forEach(grp => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.group = grp;
+    btn.className = `badge ${GROUP_BADGE_CLASS[grp] || ''} ${activeGroups.has(grp) ? 'active' : ''}`.trim();
+    btn.textContent = labels[grp] || grp;
+    btn.addEventListener('click', () => {
+      if (!graph3D) return;
+      if (activeGroups.has(grp)) {
+        activeGroups.delete(grp);
+        btn.classList.remove('active');
+      } else {
+        activeGroups.add(grp);
+        btn.classList.add('active');
+      }
+      renderActiveLevelGraph();
+    });
+    filterBar.appendChild(btn);
+  });
+}
+
+function syncFileSelector(visibleNodes) {
+  const selector = document.getElementById('file-selector');
+  const visibleFiles = visibleNodes.filter(n => n.group === 'File');
+
+  if (navStack.length === 0 || visibleFiles.length === 0) {
+    selector.hidden = true;
+    selector.value = '';
+    return;
+  }
+
+  const prevValue = selector.value;
+  selector.innerHTML = '';
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = I18N[currentLang].pickFile;
+  selector.appendChild(defaultOpt);
+
+  visibleFiles.forEach(f => {
+    const opt = document.createElement('option');
+    opt.value = f.raw_id;
+    opt.textContent = f.raw_id;
+    selector.appendChild(opt);
+  });
+
+  const selectedNode = visibleFiles.find(f => f.id === selectedNodeId);
+  if (selectedNode) {
+    selector.value = selectedNode.raw_id;
+  } else if (visibleFiles.some(f => f.raw_id === prevValue)) {
+    selector.value = prevValue;
+  } else {
+    selector.value = '';
+  }
+
+  selector.hidden = false;
+}
+
+function renderActiveLevelGraph() {
+  if (!graph3D) return;
+  const visibleNodes = currentLevelNodes.filter(n => activeGroups.has(n.group));
+  const visibleIds = new Set(visibleNodes.map(n => n.id));
+  const visibleLinks = currentLevelLinks
+    .filter(l => visibleIds.has(getLinkEndpointId(l.source)) && visibleIds.has(getLinkEndpointId(l.target)))
+    .map(l => ({
+      source: getLinkEndpointId(l.source),
+      target: getLinkEndpointId(l.target),
+      type: l.type,
+      lateral: Boolean(l.lateral),
+      sharedCommits: l.sharedCommits || 0,
+      sharedDecisions: l.sharedDecisions || 0
+    }));
+
+  if (selectedNodeId && !visibleIds.has(selectedNodeId)) {
+    selectedNodeId = null;
+    document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
+  }
+
+  animatedNodes.clear();
+  graph3D.graphData({ nodes: visibleNodes, links: visibleLinks });
+  resetComets(visibleLinks);
+  syncFileSelector(visibleNodes);
+
+  const levelLabel = navStack.length === 0
+    ? 'LEVEL 0: ECOSYSTEM'
+    : `LEVEL ${navStack.length}: ${navStack[navStack.length - 1].node.label.toUpperCase()}`;
+
+  document.getElementById('stats-bar').textContent =
+    `[${levelLabel}]  NODES: ${visibleNodes.length}/${currentLevelNodes.length}  |  SYNAPSES: ${visibleLinks.length}`;
+}
+
+function activateCurrentView() {
+  const view = navStack.length === 0
+    ? buildLevel0View()
+    : navStack[navStack.length - 1].view;
+
+  currentLevelNodes = view.nodes.map(n => ({ ...stripLayoutProps(n) }));
+  currentLevelLinks = view.links;
+  activeRepoName = view.repoName || 'lia-context-graph';
+  selectedNodeId = null;
+  isHovering = false;
+
+  // Enable all groups present in the newly entered level
+  activeGroups.clear();
+  currentLevelNodes.forEach(n => activeGroups.add(n.group));
+
+  syncBackControl();
+  syncUnloadProtection();
+  renderBreadcrumb();
+  syncFilterBar();
+  renderActiveLevelGraph();
+  showOverview();
+  document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
+}
+
+function enterNode(node) {
+  if (!node || !node.enterable) return;
+  if (navStack.length === 0) {
+    const view = buildLevel1View(node);
+    navStack.push({ node: stripLayoutProps(node), view });
+    activateCurrentView();
+    if (node.group === 'Repository') {
+      refreshContext(null, node.raw_id).catch(() => {});
+    }
+  } else if (navStack.length === 1 && node.group === 'Folder') {
+    const view = buildLevel2View(node, activeRepoName);
+    navStack.push({ node: stripLayoutProps(node), view });
+    activateCurrentView();
+  }
+}
+
+function navigateToDepth(depth) {
+  const targetDepth = Math.max(0, Math.min(depth, navStack.length));
+  if (targetDepth === navStack.length) return;
+  navStack = navStack.slice(0, targetDepth);
+  if (targetDepth === 0) {
+    document.getElementById('accordion-prompt').open = false;
+    refreshContext(null, 'lia-context-graph').catch(() => {});
+  }
+  activateCurrentView();
+}
+
+function goBackLevel() {
+  if (navStack.length === 0) return;
+  navigateToDepth(navStack.length - 1);
+}
+
 function showOverview() {
+  if (!graph3D) return;
   graph3D.cameraPosition({ x: 0, y: 0, z: OVERVIEW_DISTANCE }, { x: 0, y: 0, z: 0 }, 900);
 }
 
-// Clicking the background releases the selection, so the rotation resumes
-async function clearSelection() {
+function clearSelection() {
   if (selectedNodeId === null) return;
   selectedNodeId = null;
-  animatedNodes.clear();
-  graph3D.nodeThreeObject(n => createConstellationNode(n));
-  graph3D.linkColor(graph3D.linkColor());
-  graph3D.linkWidth(graph3D.linkWidth());
-  document.getElementById('file-selector').value = '';
+  updateSelectionVisuals();
   document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
+  const selector = document.getElementById('file-selector');
+  if (selector) selector.value = '';
   showOverview();
-  await refreshContext(null);
-}
-
-function rebuildVisibleGraph() {
-  // Reuse node objects so they keep their positions when filters change
-  const visibleNodes = allNodes.filter(n => activeGroups.has(n.group));
-  const visibleIds = new Set(visibleNodes.map(n => n.id));
-  // Clone links because the library replaces source/target with node objects
-  const visibleLinks = allLinks
-    .filter(l => visibleIds.has(l.source) && visibleIds.has(l.target))
-    .map(l => ({ ...l }));
-
-  graph3D.graphData({ nodes: visibleNodes, links: visibleLinks });
-
-  document.getElementById('stats-bar').textContent =
-    `NODES: ${visibleNodes.length}/${allNodes.length}  |  SYNAPSES: ${visibleLinks.length}/${allLinks.length}`;
 }
 
 async function initGraph() {
   const container = document.getElementById('network');
   const res = await fetch('/api/graph');
   if (!res.ok) throw new Error(`Graph request failed: ${res.status}`);
-  const data = await res.json();
+  rawGraphData = await res.json();
 
-  allNodes = data.nodes;
-  allLinks = data.links;
-
-  const selector = document.getElementById('file-selector');
-  allNodes
-    .filter(n => n.group === 'File')
-    .forEach(f => {
-      const opt = document.createElement('option');
-      opt.value = f.raw_id;
-      opt.textContent = f.raw_id;
-      selector.appendChild(opt);
-    });
+  buildLevel0Constellation(rawGraphData);
 
   const rect = container.getBoundingClientRect();
 
@@ -490,33 +1309,77 @@ async function initGraph() {
     .height(rect.height)
     .backgroundColor('rgba(0,0,0,0)')
     .nodeThreeObject(createConstellationNode)
-    .nodeLabel(n => `<div style="background:rgba(8,12,20,0.92);border:1px solid ${GROUP_COLORS[n.group] || '#64748b'};padding:6px 10px;border-radius:6px;font-size:12px;font-family:Consolas,monospace;">
-      <strong style="color:${GROUP_COLORS[n.group] || '#fff'}">[${escapeHtml(n.group)}]</strong> ${escapeHtml(n.label)}
-    </div>`)
-    .linkColor(l => isConnected(l, selectedNodeId) ? 'rgba(34, 211, 238, 0.70)' : 'rgba(56, 189, 248, 0.20)')
-    .linkWidth(l => isConnected(l, selectedNodeId) ? 1.0 : 0.4)
-    .linkDirectionalParticles(2)
-    .linkDirectionalParticleWidth(1.1)
-    .linkDirectionalParticleSpeed(0.005)
-    .linkDirectionalParticleColor(() => '#1ba9c4')
-    .onNodeClick(node => inspectNode(node))
+    .nodeLabel(n => {
+      const color = getNodeColor(n);
+      return `<div style="background:rgba(8,12,20,0.92);border:1px solid ${color};padding:6px 10px;border-radius:6px;font-size:12px;font-family:Consolas,monospace;">
+        <strong style="color:${color}">[${escapeHtml(n.group)}]</strong> ${escapeHtml(n.label)}
+      </div>`;
+    })
+    .linkColor(l => {
+      const connected = isConnected(l, selectedNodeId);
+      const isLateral = Boolean(l.lateral || l.type === 'COUPLED');
+      if (connected && isLateral) return 'rgba(0, 242, 254, 0.95)';
+      if (connected) return 'rgba(63, 208, 224, 0.75)';
+      if (isLateral) return 'rgba(34, 211, 238, 0.20)';
+      return 'rgba(70, 175, 225, 0.28)';
+    })
+    .linkWidth(l => {
+      const connected = isConnected(l, selectedNodeId);
+      const isLateral = Boolean(l.lateral || l.type === 'COUPLED');
+      if (connected && isLateral) return 1.5;
+      if (connected) return 0.9;
+      if (isLateral) return 0.35;
+      return 0.4;
+    })
+    .cooldownTime(Infinity)
+    .enableNodeDrag(false)
+    .onNodeClick(node => {
+      const now = performance.now();
+      if (lastNodeClick.id === node.id && (now - lastNodeClick.time) <= DOUBLE_CLICK_MS) {
+        lastNodeClick = { id: null, time: 0 };
+        if (node.enterable) {
+          enterNode(node);
+          return;
+        }
+      } else {
+        lastNodeClick = { id: node.id, time: now };
+      }
+      inspectNode(node);
+    })
     .onNodeHover(node => { isHovering = Boolean(node); })
-    .onBackgroundClick(() => clearSelection());
+    .onBackgroundClick(() => {
+      const now = performance.now();
+      if ((now - lastBgClickTime) <= DOUBLE_CLICK_MS) {
+        lastBgClickTime = 0;
+        if (navStack.length > 0) {
+          goBackLevel();
+          return;
+        }
+        showHudToast(I18N[currentLang].rootToast);
+      } else {
+        lastBgClickTime = now;
+      }
+      clearSelection();
+    });
+
+  graph3D.d3Force('charge').strength(-45);
+  graph3D.d3Force('link').distance(56);
+  graph3D.d3Force('center').strength(1.2);
 
   buildSpatialEnvironment(graph3D.scene());
   graphObject = graph3D.scene().children.find(o => typeof o.graphData === 'function') || null;
+  commsGroup = new THREE.Group();
+  (graphObject || graph3D.scene()).add(commsGroup);
   graph3D.cameraPosition({ z: OVERVIEW_DISTANCE });
 
-  // Gentle bloom; its strength follows the heartbeat
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(rect.width, rect.height),
-    0.35,  // strength (glow intensity)
-    0.60,  // radius
-    0.30   // threshold
+    0.30,   // bloom strength
+    0.50,   // radius
+    0.32    // threshold
   );
   graph3D.postProcessingComposer().addPass(bloomPass);
 
-  // Heartbeat + shape morphing + slow orbital rotation loop
   const clock = new THREE.Clock();
   let previous = 0;
   function animateSpace() {
@@ -526,12 +1389,15 @@ async function initGraph() {
     previous = time;
     const beat = heartbeat(time);
 
-    animatedNodes.forEach(item => animateNode(item, time));
-    bloomPass.strength = 0.25 + beat * 0.25;
+    animatedNodes.forEach(item => animateNode(item, time, delta));
+    animateComets(delta);
+    bloomPass.strength = 0.22 + beat * 0.20;
 
-    // Spin the whole structure; it pauses on hover or while a node is selected
     if (graphObject && !isHovering && selectedNodeId === null) {
       graphObject.rotation.y += SPIN_SPEED * delta;
+    }
+    if (time > SETTLE_SECONDS && !isHovering && selectedNodeId === null) {
+      animateOrbits(delta);
     }
     if (spatialBackdrop) {
       spatialBackdrop.userData.dome.rotation.y += 0.05 * delta;
@@ -540,9 +1406,8 @@ async function initGraph() {
 
     spatialBackdrop?.userData?.rings?.forEach((ring, idx) => {
       ring.rotation.z += 0.0008 * (idx % 2 === 0 ? 1 : -1);
-      // Rings answer the beat slightly later, from inner to outer
       const echo = heartbeat(time - 0.25 - idx * 0.18);
-      ring.material.opacity = 0.08 + echo * 0.16;
+      ring.material.opacity = 0.07 + echo * 0.09;
     });
   }
   animateSpace();
@@ -552,44 +1417,57 @@ async function initGraph() {
     graph3D.width(r.width).height(r.height);
   });
 
-  rebuildVisibleGraph();
+  activateCurrentView();
   applyLanguage();
-  await refreshContext();
+  await refreshContext(null, 'lia-context-graph');
 }
 
-document.querySelectorAll('#filter-bar .badge').forEach(btn => {
-  btn.addEventListener('click', () => {
-    if (!graph3D) return;
-    const grp = btn.dataset.group;
-    if (activeGroups.has(grp)) {
-      activeGroups.delete(grp);
-      btn.classList.remove('active');
-    } else {
-      activeGroups.add(grp);
-      btn.classList.add('active');
-    }
-    rebuildVisibleGraph();
-  });
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const activeTag = document.activeElement?.tagName;
+  if (activeTag === 'TEXTAREA' || activeTag === 'INPUT' || activeTag === 'SELECT') {
+    document.activeElement.blur();
+    return;
+  }
+  e.preventDefault();
+  if (navStack.length > 0) {
+    goBackLevel();
+  } else {
+    if (selectedNodeId !== null) clearSelection();
+    showHudToast(I18N[currentLang].rootToast);
+  }
 });
 
 document.getElementById('file-selector').addEventListener('change', async e => {
   const filePath = e.target.value;
-  if (!filePath || !graph3D) return;
-  const activeNode = graph3D.graphData().nodes.find(n => n.group === 'File' && n.raw_id === filePath);
-  if (activeNode) await inspectNode(activeNode);
+  if (!filePath) return;
+
+  const matchingNode = currentLevelNodes.find(n => n.group === 'File' && n.raw_id === filePath);
+  if (matchingNode) {
+    selectedNodeId = matchingNode.id;
+    updateSelectionVisuals();
+    fireSynapticBurst(matchingNode.id);
+  }
+
+  document.getElementById('accordion-prompt').open = true;
+  const ctx = await refreshContext(filePath, matchingNode?.repoName || activeRepoName);
+  renderBlastRadiusDetails(filePath, ctx.blast_radius);
 });
 
-document.getElementById('btn-lang').addEventListener('click', async () => {
+document.getElementById('btn-lang').addEventListener('click', () => {
   currentLang = currentLang === 'en' ? 'es' : 'en';
   applyLanguage();
-  // Keep the current selection (any node type) after switching language
-  const selected = allNodes.find(n => n.id === selectedNodeId);
+  const selected = graph3D?.graphData().nodes.find(n => n.id === selectedNodeId);
   if (selected) {
-    await inspectNode(selected);
+    inspectNode(selected);
   } else {
     document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
-    await refreshContext(null);
+    refreshContext(null, activeRepoName).catch(() => {});
   }
+});
+
+document.getElementById('btn-back').addEventListener('click', () => {
+  goBackLevel();
 });
 
 document.getElementById('btn-fit').addEventListener('click', () => {
@@ -603,7 +1481,13 @@ document.getElementById('cypher-presets').addEventListener('change', e => {
 
 async function runCypher() {
   const query = document.getElementById('cypher-input').value;
+  const accordion = document.getElementById('accordion-cypher');
+  const wrapper = document.getElementById('cypher-result-wrapper');
   const out = document.getElementById('cypher-output');
+
+  accordion.open = true;
+  wrapper.hidden = false;
+
   try {
     const res = await fetch('/api/cypher', {
       method: 'POST',
@@ -618,4 +1502,9 @@ async function runCypher() {
 }
 
 document.getElementById('btn-run-cypher').addEventListener('click', runCypher);
+document.getElementById('btn-clear-cypher').addEventListener('click', () => {
+  document.getElementById('cypher-output').textContent = '';
+  document.getElementById('cypher-result-wrapper').hidden = true;
+});
+
 initGraph().catch(err => console.error(err));

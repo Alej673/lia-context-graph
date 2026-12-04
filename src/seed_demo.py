@@ -36,19 +36,25 @@ def discover_local_repos(project_root: Path) -> list[dict]:
             "path": Path(os.getenv("BASTONES_REPO_PATH", parent_dir / "sistema-bastones")),
             "session_id": "sess_titi_val_erp",
             "session_title": "Arte Titi_Val Built-to-Order MiniERP (Laravel 13)",
+            "max_commits": 20,
+        },
+        {
+            "path": Path(os.getenv("UE5_REPO_PATH", parent_dir / "UE5-Tactical-AI-Combat-Demo")),
+            "session_id": "sess_ue5_tactical_ai",
+            "session_title": "UE5.7 C++ Tactical AI & EQS Combat",
             "max_commits": 15,
         },
         {
             "path": Path(os.getenv("PORTFOLIO_REPO_PATH", parent_dir / "Alej673.github.io")),
             "session_id": "sess_portfolio_site",
             "session_title": "Developer Portfolio & Case Studies",
-            "max_commits": 10,
+            "max_commits": 15,
         },
         {
             "path": Path(os.getenv("NOTAS_REPO_PATH", parent_dir / "generador-notas-venta")),
             "session_id": "sess_sales_notes",
             "session_title": "Automated Sales Notes Generator",
-            "max_commits": 10,
+            "max_commits": 15,
         },
     ]
 

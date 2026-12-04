@@ -7,8 +7,8 @@ const GROUP_COLORS = {
   Core: '#00f2fe',        // L-IA Core (cyan)
   Repository: '#e2e8f0',  // Git Repositories (pearl white)
   Subsystem: '#a855f7',   // Cognitive Subsystems (violet)
-  Folder: '#f59e0b',      // Source Code Folders (amber/gold)
-  File: '#10b981',        // Files / Data & Test accent (emerald)
+  Folder: '#f59e0b',      // Container Folders (amber/gold)
+  File: '#10b981',        // Leaf Source Files (emerald)
   Decision: '#fb7185'     // Architectural Decisions / Guardrails (rose)
 };
 const ACCENT = '#22d3ee';
@@ -22,22 +22,8 @@ const GROUP_BADGE_CLASS = {
   File: 'badge-file',
   Decision: 'badge-decision'
 };
-const DATA_TEST_PATTERN = /(^|[\/\\:._"-])(data|test|tests|pruebas|spec|specs|rag|temp_rag|chroma|vosk|sfx|model|models|fixtures|seed|store|vram|db|sqlite)([\/\\:._"-]|$)/i;
-const DATA_FILE_EXT_PATTERN = /\.(json|csv|rl|db|sqlite|sqlite3)$/i;
-
-function isDataOrTestModule(node) {
-  const haystack = `${node.raw_id || ''} ${node.label || ''}`;
-  if (DATA_TEST_PATTERN.test(haystack)) return true;
-  if (node.group === 'File' && DATA_FILE_EXT_PATTERN.test(node.raw_id || node.label || '')) return true;
-  return false;
-}
 
 function getNodeColor(node) {
-  if (node.group === 'Core') return '#00f2fe';
-  if (node.group === 'Subsystem') return '#a855f7';
-  if (node.group === 'Folder' || node.group === 'File') {
-    return isDataOrTestModule(node) ? '#10b981' : '#f59e0b';
-  }
   return GROUP_COLORS[node.group] || '#94a3b8';
 }
 
@@ -175,11 +161,12 @@ const I18N = {
 let currentLang = 'en';
 let selectedNodeId = null;
 let rawGraphData = { nodes: [], links: [] };
+let repoFilesMap = new Map();
 let level0Nodes = [];
 let level0Links = [];
 let graph3D = null;
 
-// Navigation stack: [] => Level 0, [repo/subsystem] => Level 1, [repo, folder] => Level 2
+// Recursive navigation stack: [] => Level 0, [frame1, frame2, ...] => Level N
 let navStack = [];
 let currentLevelNodes = [];
 let currentLevelLinks = [];
@@ -197,19 +184,73 @@ function escapeHtml(value) {
   }[c]));
 }
 
-function buildLevel0Constellation(data) {
-  const folderRepoMap = new Map(
-    data.nodes.filter(n => n.group === 'Folder').map(f => [f.id, f.meta])
-  );
+function getLinkEndpointId(endpoint) {
+  return typeof endpoint === 'object' && endpoint !== null ? endpoint.id : endpoint;
+}
 
+function stripLayoutProps(node) {
+  const { x, y, z, vx, vy, vz, fx, fy, fz, orbit, index, ...clean } = node;
+  return clean;
+}
+
+function buildRepoFilesIndex(data) {
+  repoFilesMap = new Map();
+  const repoNameById = new Map(
+    data.nodes.filter(n => n.group === 'Repository').map(r => [r.id, r.raw_id])
+  );
+  const folderRepoMap = new Map(
+    data.nodes.filter(n => n.group === 'Folder' && n.meta).map(f => [f.id, f.meta])
+  );
+  data.links.forEach(l => {
+    if (l.type !== 'BELONGS_TO') return;
+    const src = getLinkEndpointId(l.source);
+    const tgt = getLinkEndpointId(l.target);
+    if (String(src).startsWith('Folder:') && repoNameById.has(tgt) && !folderRepoMap.has(src)) {
+      folderRepoMap.set(src, repoNameById.get(tgt));
+    }
+  });
+
+  const fileNodeById = new Map(
+    data.nodes.filter(n => n.group === 'File').map(f => [f.id, f])
+  );
+  const seenByRepo = new Map();
+
+  const addFileToRepo = (repoName, fileNode) => {
+    if (!repoName || !fileNode) return;
+    if (!repoFilesMap.has(repoName)) {
+      repoFilesMap.set(repoName, []);
+      seenByRepo.set(repoName, new Set());
+    }
+    const seen = seenByRepo.get(repoName);
+    if (seen.has(fileNode.id)) return;
+    seen.add(fileNode.id);
+    const normPath = String(fileNode.raw_id || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    repoFilesMap.get(repoName).push({ ...stripLayoutProps(fileNode), normPath });
+  };
+
+  data.links.forEach(l => {
+    if (l.type !== 'IN_FOLDER') return;
+    const fileId = getLinkEndpointId(l.source);
+    const folderId = getLinkEndpointId(l.target);
+    addFileToRepo(folderRepoMap.get(folderId), fileNodeById.get(fileId));
+  });
+
+  data.links.forEach(l => {
+    if (l.type !== 'BELONGS_TO') return;
+    const src = getLinkEndpointId(l.source);
+    const tgt = getLinkEndpointId(l.target);
+    if (String(src).startsWith('File:') && repoNameById.has(tgt)) {
+      addFileToRepo(repoNameById.get(tgt), fileNodeById.get(src));
+    }
+  });
+}
+
+function buildLevel0Constellation(data) {
   const repos = data.nodes.filter(n => n.group === 'Repository').map(repo => {
-    const folders = data.nodes.filter(n => n.group === 'Folder' && n.meta === repo.raw_id);
-    const inFolders = data.links.filter(
-      l => l.type === 'IN_FOLDER' && folderRepoMap.get(l.target) === repo.raw_id
-    ).length;
-    const fileCount = inFolders || data.links.filter(
-      l => l.type === 'BELONGS_TO' && l.target === repo.id && String(l.source).startsWith('File:')
-    ).length;
+    const repoFiles = repoFilesMap.get(repo.raw_id) || [];
+    const topFolders = new Set(
+      repoFiles.filter(f => f.normPath.includes('/')).map(f => f.normPath.split('/')[0])
+    );
     const desc = REPO_DESCRIPTIONS[repo.raw_id] || {
       en: `Code repository (${repo.raw_id}) indexed into Relate episodic memory.`,
       es: `Repositorio de código (${repo.raw_id}) indexado en la memoria episódica Relate.`
@@ -218,9 +259,9 @@ function buildLevel0Constellation(data) {
       ...repo,
       description_en: desc.en,
       description_es: desc.es,
-      folderCount: folders.length,
-      fileCount,
-      enterable: folders.length > 0 || fileCount > 0
+      folderCount: topFolders.size,
+      fileCount: repoFiles.length,
+      enterable: repoFiles.length > 0
     };
   });
 
@@ -247,15 +288,6 @@ function buildLevel0Constellation(data) {
   level0Links = links;
 }
 
-function getLinkEndpointId(endpoint) {
-  return typeof endpoint === 'object' && endpoint !== null ? endpoint.id : endpoint;
-}
-
-function stripLayoutProps(node) {
-  const { x, y, z, vx, vy, vz, fx, fy, fz, orbit, index, ...clean } = node;
-  return clean;
-}
-
 function buildLevel0View() {
   return {
     level: 0,
@@ -270,157 +302,110 @@ function buildLevel0View() {
   };
 }
 
-function buildLevel1View(parentNode) {
-  const cleanParent = stripLayoutProps(parentNode);
-  const centerNode = { ...cleanParent, id: ACTIVE_PARENT_ID, group: 'Core', enterable: false };
+function buildSubsystemView(frame) {
+  const cleanParent = stripLayoutProps(frame.node);
+  const centerNode = { ...cleanParent, id: ACTIVE_PARENT_ID, group: 'Core', label: frame.label, enterable: false };
   const children = [];
   const links = [];
 
-  if (parentNode.group === 'Repository') {
-    const folders = rawGraphData.nodes
-      .filter(n => n.group === 'Folder' && n.meta === parentNode.raw_id)
-      .map(f => {
-        const fileCount = rawGraphData.links.filter(
-          l => l.type === 'IN_FOLDER' && getLinkEndpointId(l.target) === f.id
-        ).length;
-        return {
-          ...stripLayoutProps(f),
-          fileCount,
-          repoName: parentNode.raw_id,
-          enterable: fileCount > 0,
-          description_en: `Module folder '${f.label}' containing ${fileCount} tracked source file(s).`,
-          description_es: `Carpeta de módulo '${f.label}' con ${fileCount} archivo(s) fuente rastreados.`
-        };
-      });
-
-    if (folders.length > 0) {
-      children.push(...folders);
-      const folderIds = new Set(folders.map(f => f.id));
-      const fileToFolders = new Map();
-
-      rawGraphData.links.forEach(l => {
-        if (l.type !== 'IN_FOLDER') return;
-        const src = getLinkEndpointId(l.source);
-        const tgt = getLinkEndpointId(l.target);
-        if (folderIds.has(tgt)) {
-          if (!fileToFolders.has(src)) fileToFolders.set(src, new Set());
-          fileToFolders.get(src).add(tgt);
-        }
-      });
-
-      const decisionFolderPairs = new Set();
-      const matchedDecisionIds = new Set();
-
-      rawGraphData.links.forEach(l => {
-        if (l.type !== 'APPLIES_TO') return;
-        const decId = getLinkEndpointId(l.source);
-        const fileId = getLinkEndpointId(l.target);
-        const targetFolders = fileToFolders.get(fileId);
-        if (!targetFolders) return;
-        matchedDecisionIds.add(decId);
-        targetFolders.forEach(folderId => decisionFolderPairs.add(`${decId}__${folderId}`));
-      });
-
-      const decisions = rawGraphData.nodes
-        .filter(n => n.group === 'Decision' && matchedDecisionIds.has(n.id))
-        .map(d => ({
-          ...stripLayoutProps(d),
-          repoName: parentNode.raw_id,
-          enterable: false,
-          description_en: d.meta || d.label,
-          description_es: d.meta || d.label
-        }));
-
-      children.push(...decisions);
-      folders.forEach(f => links.push({ source: centerNode.id, target: f.id, type: 'CONTAINS' }));
-      decisions.forEach(d => links.push({ source: centerNode.id, target: d.id, type: 'GUARDRAIL' }));
-      decisionFolderPairs.forEach(pair => {
-        const [decId, folderId] = pair.split('__');
-        links.push({ source: decId, target: folderId, type: 'APPLIES_TO' });
-      });
-    } else {
-      // Fallback if repository has direct BELONGS_TO files with no Folder nodes
-      const directFileIds = new Set(
-        rawGraphData.links
-          .filter(l => l.type === 'BELONGS_TO' && getLinkEndpointId(l.target) === parentNode.id && String(getLinkEndpointId(l.source)).startsWith('File:'))
-          .map(l => getLinkEndpointId(l.source))
-      );
-      const files = rawGraphData.nodes
-        .filter(n => n.group === 'File' && directFileIds.has(n.id))
-        .map(f => ({
-          ...stripLayoutProps(f),
-          label: f.raw_id.split('/').pop() || f.raw_id,
-          repoName: parentNode.raw_id,
-          enterable: false,
-          description_en: `Tracked source file (${f.raw_id}).`,
-          description_es: `Archivo fuente rastreado (${f.raw_id}).`
-        }));
-      children.push(...files);
-      files.forEach(f => links.push({ source: centerNode.id, target: f.id, type: 'CONTAINS' }));
-    }
-  } else if (parentNode.virtualChildren) {
-    parentNode.virtualChildren.forEach(vc => {
-      children.push({
-        ...vc,
-        enterable: false,
-        description_en: vc.desc_en,
-        description_es: vc.desc_es
-      });
-      links.push({ source: centerNode.id, target: vc.id, type: 'CONTAINS' });
+  (frame.node.virtualChildren || []).forEach(vc => {
+    children.push({
+      ...vc,
+      enterable: false,
+      description_en: vc.desc_en,
+      description_es: vc.desc_es
     });
-  }
+    links.push({ source: centerNode.id, target: vc.id, type: 'CONTAINS' });
+  });
 
   return {
-    level: 1,
-    title: parentNode.label,
-    repoName: parentNode.group === 'Repository' ? parentNode.raw_id : activeRepoName,
+    level: navStack.length,
+    title: frame.label,
+    repoName: activeRepoName,
     nodes: [centerNode, ...children],
     links
   };
 }
 
-function buildLevel2View(folderNode, repoName) {
-  const cleanFolder = stripLayoutProps(folderNode);
-  const centerNode = { ...cleanFolder, id: ACTIVE_PARENT_ID, group: 'Core', enterable: false };
+function getChildrenForCurrentScope(frame) {
+  if (frame.type === 'subsystem') {
+    return buildSubsystemView(frame);
+  }
 
-  const fileIds = new Set(
-    rawGraphData.links
-      .filter(l => l.type === 'IN_FOLDER' && getLinkEndpointId(l.target) === folderNode.id)
-      .map(l => getLinkEndpointId(l.source))
-  );
+  const prefix = frame.prefix || '';
+  const repoFiles = repoFilesMap.get(frame.repo) || [];
+  const cleanParent = stripLayoutProps(frame.node);
+  const centerNode = { ...cleanParent, id: ACTIVE_PARENT_ID, group: 'Core', label: frame.label, enterable: false };
 
-  const files = rawGraphData.nodes
-    .filter(n => n.group === 'File' && fileIds.has(n.id))
-    .map(f => ({
-      ...stripLayoutProps(f),
-      label: f.raw_id.split('/').pop() || f.raw_id,
-      repoName,
-      enterable: false,
-      description_en: `Source file '${f.raw_id}' (${f.meta || 'plain'}). Click to load 2-hop Blast Radius.`,
-      description_es: `Archivo fuente '${f.raw_id}' (${f.meta || 'plain'}). Haz clic para cargar su Blast Radius.`
-    }));
+  const folderBuckets = new Map();
+  const directFiles = [];
+  const fileIdToFolderId = new Map();
 
-  const decisionLinks = rawGraphData.links.filter(
-    l => l.type === 'APPLIES_TO' && fileIds.has(getLinkEndpointId(l.target))
-  );
-  const decisionIds = new Set(decisionLinks.map(l => getLinkEndpointId(l.source)));
-  const decisions = rawGraphData.nodes
-    .filter(n => n.group === 'Decision' && decisionIds.has(n.id))
-    .map(d => ({
-      ...stripLayoutProps(d),
-      repoName,
-      enterable: false,
-      description_en: d.meta || d.label,
-      description_es: d.meta || d.label
-    }));
+  repoFiles.forEach(file => {
+    if (!file.normPath.startsWith(prefix)) return;
+    const relPath = file.normPath.slice(prefix.length);
+    if (!relPath) return;
 
+    if (relPath.includes('/')) {
+      const segment = relPath.split('/')[0];
+      const rest = relPath.slice(segment.length + 1);
+      if (!folderBuckets.has(segment)) {
+        folderBuckets.set(segment, {
+          id: `Folder:${frame.repo}:${prefix}${segment}`,
+          nextPrefix: `${prefix}${segment}/`,
+          files: [],
+          subfolders: new Set()
+        });
+      }
+      const bucket = folderBuckets.get(segment);
+      bucket.files.push(file);
+      if (rest.includes('/')) bucket.subfolders.add(rest.split('/')[0]);
+      fileIdToFolderId.set(file.id, bucket.id);
+    } else {
+      directFiles.push({ file, relPath });
+    }
+  });
+
+  const folderNodes = [...folderBuckets.entries()].map(([segment, bucket]) => {
+    const subCount = bucket.subfolders.size;
+    const fCount = bucket.files.length;
+    return {
+      id: bucket.id,
+      raw_id: `${prefix}${segment}`,
+      label: segment,
+      group: 'Folder',
+      meta: frame.repo,
+      repoName: frame.repo,
+      nextPrefix: bucket.nextPrefix,
+      fileCount: fCount,
+      subfolderCount: subCount,
+      enterable: true,
+      description_en: subCount > 0
+        ? `Module folder '${prefix}${segment}' containing ${subCount} subfolder(s) and ${fCount} tracked file(s).`
+        : `Module folder '${prefix}${segment}' containing ${fCount} tracked source file(s).`,
+      description_es: subCount > 0
+        ? `Carpeta '${prefix}${segment}' con ${subCount} subcarpeta(s) y ${fCount} archivo(s) rastreados.`
+        : `Carpeta '${prefix}${segment}' con ${fCount} archivo(s) fuente rastreados.`
+    };
+  });
+
+  const fileNodes = directFiles.map(({ file, relPath }) => ({
+    ...stripLayoutProps(file),
+    label: relPath,
+    repoName: frame.repo,
+    enterable: false,
+    description_en: `Source file '${file.raw_id}' (${file.meta || 'plain'}). Click to load 2-hop Blast Radius.`,
+    description_es: `Archivo fuente '${file.raw_id}' (${file.meta || 'plain'}). Haz clic para cargar su Blast Radius.`
+  }));
+
+  const directFileIds = new Set(fileNodes.map(f => f.id));
   const commitToFiles = new Map();
   const decisionToFiles = new Map();
 
   rawGraphData.links.forEach(l => {
     const src = getLinkEndpointId(l.source);
     const tgt = getLinkEndpointId(l.target);
-    if (!fileIds.has(tgt)) return;
+    if (!directFileIds.has(tgt)) return;
     if (l.type === 'MODIFIED') {
       if (!commitToFiles.has(src)) commitToFiles.set(src, new Set());
       commitToFiles.get(src).add(tgt);
@@ -459,22 +444,56 @@ function buildLevel2View(folderNode, repoName) {
     sharedDecisions: p.sharedDecisions
   }));
 
+  const scopeFileIds = frame.type === 'repo'
+    ? new Set(repoFiles.map(f => f.id))
+    : directFileIds;
+
+  const matchedDecisionIds = new Set();
+  const decisionEdgePairs = new Set();
+
+  rawGraphData.links.forEach(l => {
+    if (l.type !== 'APPLIES_TO') return;
+    const decId = getLinkEndpointId(l.source);
+    const fileId = getLinkEndpointId(l.target);
+    if (!scopeFileIds.has(fileId)) return;
+
+    const targetId = directFileIds.has(fileId)
+      ? fileId
+      : (frame.type === 'repo' ? fileIdToFolderId.get(fileId) : null);
+    if (!targetId) return;
+
+    matchedDecisionIds.add(decId);
+    decisionEdgePairs.add(`${decId}__${targetId}`);
+  });
+
+  const decisionNodes = rawGraphData.nodes
+    .filter(n => n.group === 'Decision' && matchedDecisionIds.has(n.id))
+    .map(d => ({
+      ...stripLayoutProps(d),
+      repoName: frame.repo,
+      enterable: false,
+      description_en: d.meta || d.label,
+      description_es: d.meta || d.label
+    }));
+
+  const decisionLinks = [...decisionEdgePairs].map(pair => {
+    const [decId, targetId] = pair.split('__');
+    return { source: decId, target: targetId, type: 'APPLIES_TO' };
+  });
+
   const links = [
-    ...files.map(f => ({ source: centerNode.id, target: f.id, type: 'CONTAINS' })),
-    ...decisions.map(d => ({ source: centerNode.id, target: d.id, type: 'GUARDRAIL' })),
-    ...decisionLinks.map(l => ({
-      source: getLinkEndpointId(l.source),
-      target: getLinkEndpointId(l.target),
-      type: 'APPLIES_TO'
-    })),
+    ...folderNodes.map(f => ({ source: centerNode.id, target: f.id, type: 'CONTAINS' })),
+    ...fileNodes.map(f => ({ source: centerNode.id, target: f.id, type: 'CONTAINS' })),
+    ...decisionNodes.map(d => ({ source: centerNode.id, target: d.id, type: 'GUARDRAIL' })),
+    ...decisionLinks,
     ...lateralLinks
   ];
 
   return {
-    level: 2,
-    title: folderNode.label,
-    repoName,
-    nodes: [centerNode, ...files, ...decisions],
+    level: navStack.length,
+    title: frame.label,
+    repoName: frame.repo,
+    nodes: [centerNode, ...folderNodes, ...fileNodes, ...decisionNodes],
     links
   };
 }
@@ -1084,7 +1103,9 @@ async function inspectNode(node) {
     metricsHtml = `<br/><strong>${t.modulesLabel}:</strong> ${node.folderCount ?? 0} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount ?? 0}`;
     refreshContext(null, node.raw_id).catch(() => {});
   } else if (node.group === 'Folder' && typeof node.fileCount === 'number') {
-    metricsHtml = `<br/><strong>${t.filesLabel}:</strong> ${node.fileCount}`;
+    metricsHtml = node.subfolderCount > 0
+      ? `<br/><strong>${t.modulesLabel}:</strong> ${node.subfolderCount} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount}`
+      : `<br/><strong>${t.filesLabel}:</strong> ${node.fileCount}`;
   }
 
   const hintHtml = node.enterable
@@ -1113,7 +1134,7 @@ function renderBreadcrumb() {
   navStack.forEach((frame, idx) => {
     const depth = idx + 1;
     const isLast = idx === navStack.length - 1;
-    const label = escapeHtml(frame.node.label);
+    const label = escapeHtml(frame.label || frame.node?.label || '');
     if (isLast) {
       parts.push(`<span>&rsaquo;</span><span class="crumb active">${label} (${t.levelTag} ${depth})</span>`);
     } else {
@@ -1217,7 +1238,7 @@ function renderActiveLevelGraph() {
 
   const levelLabel = navStack.length === 0
     ? 'LEVEL 0: ECOSYSTEM'
-    : `LEVEL ${navStack.length}: ${navStack[navStack.length - 1].node.label.toUpperCase()}`;
+    : `LEVEL ${navStack.length}: ${navStack.map(f => f.label).join('/').toUpperCase()}`;
 
   document.getElementById('stats-bar').textContent =
     `[${levelLabel}]  NODES: ${visibleNodes.length}/${currentLevelNodes.length}  |  SYNAPSES: ${visibleLinks.length}`;
@@ -1226,7 +1247,7 @@ function renderActiveLevelGraph() {
 function activateCurrentView() {
   const view = navStack.length === 0
     ? buildLevel0View()
-    : navStack[navStack.length - 1].view;
+    : getChildrenForCurrentScope(navStack[navStack.length - 1]);
 
   currentLevelNodes = view.nodes.map(n => ({ ...stripLayoutProps(n) }));
   currentLevelLinks = view.links;
@@ -1249,16 +1270,36 @@ function activateCurrentView() {
 
 function enterNode(node) {
   if (!node || !node.enterable) return;
-  if (navStack.length === 0) {
-    const view = buildLevel1View(node);
-    navStack.push({ node: stripLayoutProps(node), view });
+  if (node.group === 'Repository') {
+    navStack.push({
+      type: 'repo',
+      repo: node.raw_id,
+      prefix: '',
+      label: node.label,
+      node: stripLayoutProps(node)
+    });
     activateCurrentView();
-    if (node.group === 'Repository') {
-      refreshContext(null, node.raw_id).catch(() => {});
-    }
-  } else if (navStack.length === 1 && node.group === 'Folder') {
-    const view = buildLevel2View(node, activeRepoName);
-    navStack.push({ node: stripLayoutProps(node), view });
+    refreshContext(null, node.raw_id).catch(() => {});
+  } else if (node.group === 'Subsystem' && node.virtualChildren?.length) {
+    navStack.push({
+      type: 'subsystem',
+      repo: activeRepoName,
+      prefix: '',
+      label: node.label,
+      node: stripLayoutProps(node)
+    });
+    activateCurrentView();
+  } else if (node.group === 'Folder' && navStack.length > 0) {
+    const current = navStack[navStack.length - 1];
+    const repo = node.repoName || current.repo;
+    const nextPrefix = node.nextPrefix || `${current.prefix || ''}${node.label}/`;
+    navStack.push({
+      type: 'folder',
+      repo,
+      prefix: nextPrefix,
+      label: node.label,
+      node: stripLayoutProps(node)
+    });
     activateCurrentView();
   }
 }
@@ -1276,7 +1317,12 @@ function navigateToDepth(depth) {
 
 function goBackLevel() {
   if (navStack.length === 0) return;
-  navigateToDepth(navStack.length - 1);
+  navStack.pop();
+  if (navStack.length === 0) {
+    document.getElementById('accordion-prompt').open = false;
+    refreshContext(null, 'lia-context-graph').catch(() => {});
+  }
+  activateCurrentView();
 }
 
 function showOverview() {
@@ -1300,6 +1346,7 @@ async function initGraph() {
   if (!res.ok) throw new Error(`Graph request failed: ${res.status}`);
   rawGraphData = await res.json();
 
+  buildRepoFilesIndex(rawGraphData);
   buildLevel0Constellation(rawGraphData);
 
   const rect = container.getBoundingClientRect();

@@ -125,8 +125,11 @@ def record_session_trace(req: SessionTraceRequest):
                 UNWIND $paths AS path
                 MERGE (f:File {path: path})
                 MERGE (s)-[:TOUCHED]->(f)
+                WITH f
+                MATCH (r:Repository {name: $repo})
+                MERGE (r)-[:CONTAINS]->(f)
                 """,
-                {"sid": req.session_id, "paths": clean_files},
+                {"sid": req.session_id, "paths": clean_files, "repo": req.repo_name},
             )
         if req.decision_id and req.decision_title:
             engine.record_decision(

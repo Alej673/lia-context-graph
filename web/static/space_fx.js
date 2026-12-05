@@ -36,14 +36,200 @@ const linkMaterial = (color, opacity) => new THREE.MeshBasicMaterial({
 });
 
 export const LINK_MATERIALS = {
-  active: linkMaterial('#38bdf8', 0.48),           // luminous filament when connected to selected node
-  idle: linkMaterial('#46afe1', 0.16),             // subtle structural tether
-  lateral: linkMaterial('#22d3ee', 0.14),          // lateral co-occurrence link
-  dimmed: linkMaterial('#38bdf8', 0.05),           // background links when another node is focused
-  supersedes: linkMaterial('#fb7185', 0.50),       // translucent coral rgba(251, 113, 133, 0.50) for decision evolution
-  supersedesActive: linkMaterial('#fb7185', 0.85), // highlighted SUPERSEDES link when connected node is selected
-  supersedesDimmed: linkMaterial('#fb7185', 0.15)  // dimmed SUPERSEDES link when an unrelated node is selected
+  active: linkMaterial('#38bdf8', 0.36),           // luminous filament when connected to selected node
+  idle: linkMaterial('#46afe1', 0.13),             // subtle structural tether
+  lateral: linkMaterial('#22d3ee', 0.11),          // lateral co-occurrence link
+  dimmed: linkMaterial('#38bdf8', 0.04),           // background links when another node is focused
+  supersedes: linkMaterial('#fb7185', 0.45),       // translucent coral rgba(251, 113, 133, 0.45) for decision evolution
+  supersedesActive: linkMaterial('#fb7185', 0.65), // highlighted SUPERSEDES link when connected node is selected
+  supersedesDimmed: linkMaterial('#fb7185', 0.10)  // dimmed SUPERSEDES link when an unrelated node is selected
 };
+
+// ---- Curved Perimeter-Trimmed Filaments ----
+const TUBE_SEGMENTS = 18;
+const TUBE_RADIAL_SEGMENTS = 10;
+const _vStart = new THREE.Vector3();
+const _vEnd = new THREE.Vector3();
+const _delta = new THREE.Vector3();
+const _mid = new THREE.Vector3();
+const _axis = new THREE.Vector3();
+const _refUp = new THREE.Vector3();
+const _perp = new THREE.Vector3();
+const _binormal = new THREE.Vector3();
+const _ctrl = new THREE.Vector3();
+const _p0 = new THREE.Vector3();
+const _p1 = new THREE.Vector3();
+const _p2 = new THREE.Vector3();
+const _pt = new THREE.Vector3();
+const _tan = new THREE.Vector3();
+const _normal = new THREE.Vector3();
+
+/**
+ * Computes the outer docking radius of a polyhedral node so link filaments terminate at its shell.
+ * @param {Object|string|null} node - Graph node object (or fallback reference).
+ * @returns {number} Outer shell radius in world units.
+ */
+function getNodeSurfaceRadius(node) {
+  const anim = node && typeof node === 'object' ? animatedNodes.get(node.id) : null;
+  if (anim) return anim.radius * 1.15;
+  const grp = node && typeof node === 'object' ? node.group : null;
+  const base = grp === 'Core' ? 7.5 : (grp === 'Repository' ? 5.2 : 4.2);
+  return base * 1.15;
+}
+
+/**
+ * Evaluates a quadratic Bézier blossom `B(t1, t2)` between `_vStart`, `_ctrl`, and `_vEnd`.
+ * @param {number} t1 - First blossom parameter in `[0, 1]`.
+ * @param {number} t2 - Second blossom parameter in `[0, 1]`.
+ * @param {THREE.Vector3} out - Target vector populated with the resulting point.
+ * @returns {THREE.Vector3} Populated `out` vector.
+ */
+function evalBezierBlossom(t1, t2, out) {
+  const a = (1 - t1) * (1 - t2);
+  const b = (1 - t1) * t2 + t1 * (1 - t2);
+  const c = t1 * t2;
+  return out.set(
+    a * _vStart.x + b * _ctrl.x + c * _vEnd.x,
+    a * _vStart.y + b * _ctrl.y + c * _vEnd.y,
+    a * _vStart.z + b * _ctrl.z + c * _vEnd.z
+  );
+}
+
+/**
+ * Allocates a reusable indexed tubular mesh for rendering a curved, perimeter-trimmed link filament.
+ * @param {Object} link - Graph link object.
+ * @param {THREE.Material} material - Initial filament material.
+ * @returns {THREE.Mesh} Three.js mesh stored on `link.__filamentMesh`.
+ */
+export function createCurvedLinkMesh(link, material) {
+  const ringVerts = TUBE_RADIAL_SEGMENTS + 1;
+  const vertCount = (TUBE_SEGMENTS + 1) * ringVerts;
+  const positions = new Float32Array(vertCount * 3);
+  const indices = new Uint16Array(TUBE_SEGMENTS * TUBE_RADIAL_SEGMENTS * 6);
+
+  let ptr = 0;
+  for (let i = 0; i < TUBE_SEGMENTS; i++) {
+    for (let j = 0; j < TUBE_RADIAL_SEGMENTS; j++) {
+      const a = i * ringVerts + j;
+      const b = (i + 1) * ringVerts + j;
+      const c = (i + 1) * ringVerts + (j + 1);
+      const d = i * ringVerts + (j + 1);
+      indices[ptr++] = a;
+      indices[ptr++] = b;
+      indices[ptr++] = d;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = d;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.frustumCulled = false;
+  link.__filamentMesh = mesh;
+  return mesh;
+}
+
+/**
+ * Updates a link's curved tubular geometry in place, trimming endpoints to each node's outer shell
+ * and updating `link.__curve` so comets track the exact arc.
+ * @param {THREE.Mesh} mesh - Filament mesh created by `createCurvedLinkMesh`.
+ * @param {{x: number, y: number, z: number}} start - Link source world position.
+ * @param {{x: number, y: number, z: number}} end - Link target world position.
+ * @param {Object} link - Graph link descriptor.
+ * @param {{radius: number, material: THREE.Material, curvature: number, curveRotation: number}} style - Filament style parameters.
+ * @returns {boolean} `true` to indicate ForceGraph3D should not apply default straight-cylinder positioning.
+ */
+export function updateCurvedLinkMesh(mesh, start, end, link, { radius, material, curvature, curveRotation }) {
+  _vStart.set(start.x, start.y, start.z);
+  _vEnd.set(end.x, end.y, end.z);
+  _delta.subVectors(_vEnd, _vStart);
+  const dist = _delta.length();
+  if (dist < 1e-3) {
+    mesh.visible = false;
+    link.__curve = null;
+    return true;
+  }
+
+  _axis.copy(_delta).divideScalar(dist);
+  _refUp.set(Math.abs(_axis.y) < 0.9 ? 0 : 1, Math.abs(_axis.y) < 0.9 ? 1 : 0, 0);
+  _perp.crossVectors(_axis, _refUp).normalize().applyAxisAngle(_axis, curveRotation);
+  _binormal.crossVectors(_axis, _perp).normalize();
+
+  _mid.addVectors(_vStart, _vEnd).multiplyScalar(0.5);
+  _ctrl.copy(_mid).addScaledVector(_perp, dist * curvature);
+
+  const approxLen = 0.5 * (dist + _vStart.distanceTo(_ctrl) + _ctrl.distanceTo(_vEnd));
+  const rStart = getNodeSurfaceRadius(link.source);
+  const rEnd = getNodeSurfaceRadius(link.target);
+  if (rStart + rEnd >= dist * 0.92) {
+    mesh.visible = false;
+    link.__curve = null;
+    return true;
+  }
+
+  const u = THREE.MathUtils.clamp(rStart / approxLen, 0.01, 0.44);
+  const v = THREE.MathUtils.clamp(1 - rEnd / approxLen, 0.56, 0.99);
+
+  evalBezierBlossom(u, u, _p0);
+  evalBezierBlossom(u, v, _p1);
+  evalBezierBlossom(v, v, _p2);
+
+  if (!link.__curve) {
+    link.__curve = new THREE.QuadraticBezierCurve3(_p0.clone(), _p1.clone(), _p2.clone());
+  } else {
+    link.__curve.v0.copy(_p0);
+    link.__curve.v1.copy(_p1);
+    link.__curve.v2.copy(_p2);
+  }
+
+  const posAttr = mesh.geometry.attributes.position;
+  const posArr = posAttr.array;
+  const ringVerts = TUBE_RADIAL_SEGMENTS + 1;
+
+  for (let i = 0; i <= TUBE_SEGMENTS; i++) {
+    const s = i / TUBE_SEGMENTS;
+    const inv = 1 - s;
+    _pt.set(
+      inv * inv * _p0.x + 2 * inv * s * _p1.x + s * s * _p2.x,
+      inv * inv * _p0.y + 2 * inv * s * _p1.y + s * s * _p2.y,
+      inv * inv * _p0.z + 2 * inv * s * _p1.z + s * s * _p2.z
+    );
+
+    _tan.set(
+      2 * inv * (_p1.x - _p0.x) + 2 * s * (_p2.x - _p1.x),
+      2 * inv * (_p1.y - _p0.y) + 2 * s * (_p2.y - _p1.y),
+      2 * inv * (_p1.z - _p0.z) + 2 * s * (_p2.z - _p1.z)
+    );
+    if (_tan.lengthSq() > 1e-8) {
+      _tan.normalize();
+    } else {
+      _tan.copy(_axis);
+    }
+
+    _normal.crossVectors(_binormal, _tan).normalize();
+    const taper = 0.65 + 0.35 * Math.sqrt(Math.max(0, Math.sin(s * Math.PI)));
+    const r = radius * taper;
+
+    for (let j = 0; j <= TUBE_RADIAL_SEGMENTS; j++) {
+      const angle = (j / TUBE_RADIAL_SEGMENTS) * Math.PI * 2;
+      const cos = Math.cos(angle) * r;
+      const sin = Math.sin(angle) * r;
+      const idx = (i * ringVerts + j) * 3;
+      posArr[idx] = _pt.x + _normal.x * cos + _binormal.x * sin;
+      posArr[idx + 1] = _pt.y + _normal.y * cos + _binormal.y * sin;
+      posArr[idx + 2] = _pt.z + _normal.z * cos + _binormal.z * sin;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  mesh.material = material;
+  mesh.visible = true;
+  return true;
+}
 
 // ---- Glow & Procedural Geometry ----
 const glowTextureCache = {};
@@ -300,7 +486,7 @@ export function animateNode(item, time, delta) {
 
 // ---- Comets ----
 const TRAVEL_TIME = 2.0;
-const COMET_SIZE = 2.2;
+const COMET_SIZE = 1.5;
 const TRAIL_LENGTH = 5;
 let commsGroup = null;
 let comets = [];
@@ -364,7 +550,7 @@ export function resetComets(links) {
 }
 
 /**
- * Advances a comet along its link using smoothstep easing and flashes the target node upon arrival.
+ * Advances a comet along its link's trimmed quadratic curve (or linear fallback) and flashes the target node upon arrival.
  * @param {{link: Object, dots: Array<THREE.Sprite>, progress: number}} comet - Comet state record.
  * @param {number} step - Normalized progress increment for this frame.
  * @returns {boolean} True if the comet reached its destination during this step.
@@ -373,17 +559,23 @@ function moveComet(comet, step) {
   const before = comet.progress;
   comet.progress += step;
   const { source, target } = comet.link;
+  const curve = comet.link.__curve || comet.link.linkRef?.__curve;
   const ready = typeof source === 'object' && source.x !== undefined && target.x !== undefined;
   comet.dots.forEach((dot, i) => {
     const t = comet.progress - i * 0.024;
     dot.visible = ready && t > 0 && t < 1;
     if (!dot.visible) return;
     const e = t * t * (3 - 2 * t);
-    dot.position.set(
-      source.x + (target.x - source.x) * e,
-      source.y + (target.y - source.y) * e,
-      source.z + (target.z - source.z) * e
-    );
+    if (curve) {
+      const u = comet.link.reversed ? 1 - e : e;
+      curve.getPoint(u, dot.position);
+    } else {
+      dot.position.set(
+        source.x + (target.x - source.x) * e,
+        source.y + (target.y - source.y) * e,
+        source.z + (target.z - source.z) * e
+      );
+    }
   });
   const arrived = ready && before < 1 && comet.progress >= 1;
   if (arrived) {
@@ -423,8 +615,11 @@ export function fireSynapticBurst(graph3D, nodeId) {
   graph3D.graphData().links
     .filter(l => isConnected(l, nodeId))
     .forEach(l => {
-      const [source, target] = l.source.id === nodeId ? [l.source, l.target] : [l.target, l.source];
-      [0, 0.18, 0.36].forEach(offset => bursts.push(createComet({ source, target }, offset, '#c4f4fa')));
+      const reversed = l.source.id !== nodeId;
+      const [source, target] = reversed ? [l.target, l.source] : [l.source, l.target];
+      [0, 0.18, 0.36].forEach(offset =>
+        bursts.push(createComet({ source, target, linkRef: l, reversed }, offset, '#c4f4fa'))
+      );
     });
 }
 

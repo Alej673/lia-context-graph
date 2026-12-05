@@ -32,6 +32,8 @@ import {
   animatedNodes,
   heartbeat,
   createConstellationNode,
+  createCurvedLinkMesh,
+  updateCurvedLinkMesh,
   updateNodeSelectionVisuals,
   animateNode,
   initCommsGroup,
@@ -89,12 +91,54 @@ function getLinkMaterial(l) {
 }
 
 /**
+ * Computes the world-space thickness of a link filament based on link type and selection focus.
+ * @param {{source: string|Object, target: string|Object, type?: string, lateral?: boolean}} l - Graph link object.
+ * @returns {number} Filament diameter in world units.
+ */
+function getLinkWidth(l) {
+  if (selectedNodeId !== null) {
+    return isConnected(l, selectedNodeId) ? 0.38 : 0.08;
+  }
+  if (l.type === 'SUPERSEDES') return 0.28;
+  return l.lateral ? 0.12 : 0.16;
+}
+
+/**
+ * Computes the quadratic Bézier curvature amplitude for a link filament.
+ * @param {{type?: string, lateral?: boolean}} l - Graph link object.
+ * @returns {number} Curvature ratio relative to link span.
+ */
+function getLinkCurvature(l) {
+  if (l.type === 'SUPERSEDES') return 0.26;
+  return l.lateral ? 0.22 : 0.14;
+}
+
+/**
+ * Computes a deterministic arc rotation angle in `[0, 2π)` so parallel links fan out in 3D space.
+ * @param {{source: string|Object, target: string|Object, type?: string}} l - Graph link object.
+ * @returns {number} Plane rotation angle in radians.
+ */
+function getLinkCurveRotation(l) {
+  const key = `${getLinkEndpointId(l.source)}->${getLinkEndpointId(l.target)}:${l.type || ''}`;
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return ((hash % 360) * Math.PI) / 180;
+}
+
+/**
  * Refreshes node selection scaling and forces ForceGraph3D to re-evaluate link materials and widths.
  * @returns {void}
  */
 function updateSelectionVisuals() {
   updateNodeSelectionVisuals(selectedNodeId);
   if (graph3D) {
+    graph3D.graphData().links.forEach(l => {
+      if (l.__filamentMesh) {
+        l.__filamentMesh.material = getLinkMaterial(l);
+      }
+    });
     graph3D.linkMaterial(graph3D.linkMaterial());
     graph3D.linkWidth(graph3D.linkWidth());
   }
@@ -105,26 +149,62 @@ const CAMERA_SECONDS = 1.4;
 let cameraTween = null;
 
 /**
+ * Offsets the camera view frustum slightly so the constellation and focused nodes sit
+ * centered inside the unobstructed viewport area outside `.hud-header`.
+ * @returns {void}
+ */
+function syncCameraOpticalCenter() {
+  if (!graph3D) return;
+  const container = document.getElementById('network');
+  if (!container) return;
+  const netRect = container.getBoundingClientRect();
+  const w = netRect.width;
+  const h = netRect.height;
+  if (w <= 0 || h <= 0) return;
+
+  const hud = document.querySelector('.hud-header');
+  const hudRect = hud ? hud.getBoundingClientRect() : null;
+  const hudBottom = hudRect ? Math.max(0, hudRect.bottom - netRect.top) : 0;
+  const hudWidth = hudRect ? hudRect.width : 0;
+
+  const shiftDown = Math.min(h * 0.09, hudBottom * 0.24);
+  const shiftRight = w > 640 ? Math.min(w * 0.06, hudWidth * 0.12) : 0;
+
+  const camera = graph3D.camera();
+  camera.setViewOffset(w, h, -shiftRight, -shiftDown, w, h);
+  camera.updateProjectionMatrix();
+}
+
+/**
  * Starts a smooth spherical-arc camera tween toward a new eye position and look-at target.
  * @param {THREE.Vector3} position - Destination camera position in world coordinates.
  * @param {THREE.Vector3} target - Destination orbit-controls look-at target.
+ * @param {Object|null} [targetNode=null] - Optional tracked node to keep locked during the tween.
  * @returns {void}
  */
-function flyTo(position, target) {
+function flyTo(position, target, targetNode = null) {
   if (!graph3D) return;
   const camera = graph3D.camera();
   const controls = graph3D.controls();
   const fromTarget = controls.target.clone();
   const fromOffset = camera.position.clone().sub(fromTarget);
   const toOffset = position.clone().sub(target);
+  const fromDir = fromOffset.lengthSq() > 1e-6 ? fromOffset.clone().normalize() : new THREE.Vector3(0, 0, 1);
+  const toDir = toOffset.lengthSq() > 1e-6 ? toOffset.clone().normalize() : new THREE.Vector3(0, 0, 1);
+  const turn = new THREE.Quaternion();
+  if (fromDir.dot(toDir) < -0.999) {
+    turn.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+  } else {
+    turn.setFromUnitVectors(fromDir, toDir);
+  }
+
   cameraTween = {
     elapsed: 0,
     fromTarget,
     toTarget: target.clone(),
-    fromDir: fromOffset.clone().normalize(),
-    turn: new THREE.Quaternion().setFromUnitVectors(
-      fromOffset.clone().normalize(), toOffset.clone().normalize()
-    ),
+    targetNode,
+    fromDir,
+    turn,
     fromDistance: fromOffset.length(),
     toDistance: toOffset.length(),
     fromUp: camera.up.clone()
@@ -139,7 +219,9 @@ function flyTo(position, target) {
 function stopCameraTween() {
   if (!cameraTween) return;
   cameraTween = null;
-  graph3D.controls().enabled = true;
+  const controls = graph3D.controls();
+  controls.enabled = true;
+  controls.update();
 }
 
 /**
@@ -153,6 +235,10 @@ function animateCamera(delta) {
   c.elapsed += delta;
   const t = Math.min(1, c.elapsed / CAMERA_SECONDS);
   const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; // ease in and out
+
+  if (c.targetNode && c.targetNode.x !== undefined) {
+    c.toTarget.copy(worldPositionOf(c.targetNode));
+  }
 
   const camera = graph3D.camera();
   const controls = graph3D.controls();
@@ -182,13 +268,37 @@ function worldPositionOf(node) {
 }
 
 /**
- * Frames the selected node and pulls back far enough to keep its connected neighbors visible.
+ * Pins the focused node and any unpinned connected neighbors in simulation space
+ * so `d3-force` cannot drift their positions during or after the camera flight.
+ * @param {Object} node - Focused graph node.
+ * @returns {void}
+ */
+function freezeNodeCoordinates(node) {
+  if (!graph3D || !node || node.x === undefined) return;
+  node.fx = node.x;
+  node.fy = node.y;
+  node.fz = node.z;
+  graph3D.graphData().links.forEach(l => {
+    if (!isConnected(l, node.id)) return;
+    const other = l.source.id === node.id ? l.target : l.source;
+    if (other && other.x !== undefined && other.fx === undefined) {
+      other.fx = other.x;
+      other.fy = other.y;
+      other.fz = other.z;
+    }
+  });
+}
+
+/**
+ * Frames the selected node from a clear exterior radial angle and zooms closely enough
+ * to inspect both the node and its immediate perimeter-trimmed connections.
  * @param {Object} node - Selected graph node with populated coordinates.
  * @returns {void}
  */
 // Centers the node and backs off enough to keep its connections on screen
 function focusCameraOnNode(node) {
   if (!graph3D || !node || node.x === undefined) return;
+  freezeNodeCoordinates(node);
   const target = worldPositionOf(node);
   const camera = graph3D.camera();
 
@@ -201,10 +311,21 @@ function focusCameraOnNode(node) {
 
   const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
   const fit = reach / (Math.tan(halfFov) * Math.min(1, camera.aspect));
-  const distance = THREE.MathUtils.clamp(fit * 1.15, 120, 260);
+  const distance = THREE.MathUtils.clamp(fit * 1.05, 85, 220);
 
-  const dir = camera.position.clone().sub(graph3D.controls().target).normalize();
-  flyTo(target.clone().addScaledVector(dir, distance), target);
+  let dir;
+  if (target.lengthSq() > 1) {
+    dir = target.clone().normalize();
+    dir.y = THREE.MathUtils.clamp(dir.y * 0.5 + 0.22, -0.35, 0.45);
+  } else {
+    dir = camera.position.clone().sub(graph3D.controls().target);
+    if (dir.lengthSq() < 1e-4) dir.set(0, 0.22, 1);
+    dir.normalize();
+    dir.y = THREE.MathUtils.clamp(dir.y, 0.12, 0.40);
+  }
+  dir.normalize();
+
+  flyTo(target.clone().addScaledVector(dir, distance), target, node);
 }
 
 /**
@@ -227,6 +348,7 @@ function applyLanguage() {
   syncBackControl();
   renderBreadcrumb();
   syncFilterBar();
+  requestAnimationFrame(syncCameraOpticalCenter);
 }
 
 /**
@@ -564,6 +686,7 @@ function activateCurrentView() {
   renderBreadcrumb();
   syncFilterBar();
   renderActiveLevelGraph();
+  requestAnimationFrame(syncCameraOpticalCenter);
   showOverview();
   document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
 }
@@ -680,7 +803,7 @@ async function initGraph() {
 
   const rect = container.getBoundingClientRect();
 
-  graph3D = ForceGraph3D()(container)
+  graph3D = ForceGraph3D({ controlType: 'orbit' })(container)
     .width(rect.width)
     .height(rect.height)
     .backgroundColor('rgba(0,0,0,0)')
@@ -692,11 +815,23 @@ async function initGraph() {
       </div>`;
     })
     .linkMaterial(getLinkMaterial)
-    .linkWidth(l => {
-      if (isConnected(l, selectedNodeId)) return 1.2;
-      if (l.type === 'SUPERSEDES') return 0.75;
-      return l.lateral ? 0.35 : 0.4;
-    })
+    .linkWidth(getLinkWidth)
+    .linkResolution(10)
+    .linkCurvature(getLinkCurvature)
+    .linkCurveRotation(getLinkCurveRotation)
+    .linkThreeObject(l => createCurvedLinkMesh(l, getLinkMaterial(l)))
+    .linkPositionUpdate((mesh, coords, l) => updateCurvedLinkMesh(
+      mesh,
+      coords.start,
+      coords.end,
+      l,
+      {
+        radius: getLinkWidth(l) * 0.5,
+        material: getLinkMaterial(l),
+        curvature: getLinkCurvature(l),
+        curveRotation: getLinkCurveRotation(l)
+      }
+    ))
     .cooldownTime(Infinity)
     .enableNodeDrag(false)
     .onNodeClick(node => {
@@ -736,6 +871,13 @@ async function initGraph() {
   graphObject = graph3D.scene().children.find(o => typeof o.graphData === 'function') || null;
   initCommsGroup(graphObject || graph3D.scene());
   graph3D.cameraPosition({ z: OVERVIEW_DISTANCE });
+
+  const controls = graph3D.controls();
+  if (controls) {
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+  }
+  syncCameraOpticalCenter();
 
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(rect.width, rect.height),
@@ -793,6 +935,7 @@ async function initGraph() {
   new ResizeObserver(() => {
     const r = container.getBoundingClientRect();
     graph3D.width(r.width).height(r.height);
+    syncCameraOpticalCenter();
   }).observe(container);
 
   activateCurrentView();

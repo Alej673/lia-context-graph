@@ -197,3 +197,61 @@ def test_git_ingestor_filters_noise_files(engine: ContextGraphEngine, tmp_path: 
     file_paths = [n["raw_id"] for n in graph["nodes"] if n["group"] == "File"]
     assert "main.py" in file_paths
     assert not any(p.endswith(".pyc") for p in file_paths)
+
+def test_supersede_decision_lifecycle(engine: ContextGraphEngine):
+    """Superseded decisions must be excluded from LLM prompt context & active Blast Radius while remaining traceable in full graph exports."""
+    engine.register_session("sess_evo", "Architecture Evolution Test")
+    engine.link_session_repo("sess_evo", "L-IA")
+    engine.record_commit(
+        "sess_evo",
+        "L-IA",
+        "evo001",
+        "feat: router and voice",
+        "2026-12-05T10:00:00+00:00",
+        ["api.py", "core/intenciones.py"],
+    )
+
+    engine.record_decision(
+        "dec_old_monolith",
+        "sess_evo",
+        "Monolithic Python loop",
+        "Single-process polling",
+        ["api.py", "core/intenciones.py"],
+    )
+
+    result = engine.supersede_decision(
+        old_decision_id="dec_old_monolith",
+        new_decision_id="dec_new_semaforo",
+        session_id="sess_evo",
+        title="Hybrid Semaforo routing + Go sensors",
+        rationale="Offload sensors to Go and split local/cloud inference",
+        reason="Eliminated VRAM spikes and filesystem scan latency",
+        target_files=["api.py", "core/intenciones.py"],
+    )
+    assert result["status"] == "active"
+
+    # 1) Blast radius must expose ONLY the active guardrail
+    blast = engine.get_blast_radius("api.py")
+    active_ids = [d["id"] for d in blast["active_decisions"]]
+    assert "dec_new_semaforo" in active_ids
+    assert "dec_old_monolith" not in active_ids
+
+    # 2) Prompt context injected into LLMs must never leak superseded decisions
+    prompt_ctx = engine.build_prompt_context("L-IA", focus_file="api.py", lang="en")
+    assert "Hybrid Semaforo routing + Go sensors" in prompt_ctx
+    assert "Monolithic Python loop" not in prompt_ctx
+
+    # 3) Full graph export must preserve both nodes and the [:SUPERSEDES] edge for auditability
+    graph = engine.export_full_graph()
+    decisions_by_id = {n["raw_id"]: n for n in graph["nodes"] if n["group"] == "Decision"}
+    assert decisions_by_id["dec_old_monolith"]["status"] == "superseded"
+    assert decisions_by_id["dec_new_semaforo"]["status"] == "active"
+
+    supersedes_edges = [
+        l for l in graph["links"]
+        if l["type"] == "SUPERSEDES"
+        and l["source"] == "Decision:dec_new_semaforo"
+        and l["target"] == "Decision:dec_old_monolith"
+    ]
+    assert len(supersedes_edges) == 1
+    assert "VRAM spikes" in supersedes_edges[0]["reason"]

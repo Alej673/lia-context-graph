@@ -1,3 +1,8 @@
+/**
+ * @fileoverview Pure hierarchical graph projection helpers: HTML escaping, repository file
+ * indexing, Level 0 ecosystem constellation assembly, and recursive scope expansion.
+ */
+
 import {
   CORE_NODE,
   ECOSYSTEM_SUBSYSTEMS,
@@ -6,27 +11,53 @@ import {
   ACTIVE_PARENT_ID
 } from './config.js';
 
+/**
+ * Escapes HTML special characters to prevent markup injection when rendering node metadata.
+ * @param {*} value - Raw value to convert to a safe HTML string.
+ * @returns {string} HTML-escaped string.
+ */
 export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 }
 
+/**
+ * Extracts the string ID from a force-graph link endpoint (string ID or hydrated node object).
+ * @param {string|{id: string}} endpoint - Link source or target reference.
+ * @returns {string} Endpoint node ID.
+ */
 export function getLinkEndpointId(endpoint) {
   return typeof endpoint === 'object' && endpoint !== null ? endpoint.id : endpoint;
 }
 
+/**
+ * Strips transient 3D force-simulation and orbital properties from a node before cloning it.
+ * @param {Object} node - Force-graph node object.
+ * @returns {Object} Clean shallow copy of the node without simulation coordinates.
+ */
 export function stripLayoutProps(node) {
   const { x, y, z, vx, vy, vz, fx, fy, fz, orbit, index, ...clean } = node;
   return clean;
 }
 
+/**
+ * Checks whether a graph link connects to the specified node ID on either endpoint.
+ * @param {{source: string|Object, target: string|Object}} link - Graph link object.
+ * @param {string|null} nodeId - Target node ID to test.
+ * @returns {boolean} True if either link endpoint matches `nodeId`.
+ */
 export function isConnected(link, nodeId) {
   const src = getLinkEndpointId(link.source);
   const tgt = getLinkEndpointId(link.target);
   return src === nodeId || tgt === nodeId;
 }
 
+/**
+ * Indexes all tracked File nodes grouped by their owning repository name.
+ * @param {{nodes: Array<Object>, links: Array<Object>}} data - Raw exported graph payload.
+ * @returns {Map<string, Array<Object>>} Map from repository name to normalized file node entries.
+ */
 export function buildRepoFilesIndex(data) {
   const repoFilesMap = new Map();
   const repoNameById = new Map(
@@ -49,6 +80,12 @@ export function buildRepoFilesIndex(data) {
   );
   const seenByRepo = new Map();
 
+  /**
+   * Adds a file node to the repository index once, computing its normalized POSIX path.
+   * @param {string|undefined} repoName - Repository name owning the file.
+   * @param {Object|undefined} fileNode - Raw File node object.
+   * @returns {void}
+   */
   const addFileToRepo = (repoName, fileNode) => {
     if (!repoName || !fileNode) return;
     if (!repoFilesMap.has(repoName)) {
@@ -81,6 +118,12 @@ export function buildRepoFilesIndex(data) {
   return repoFilesMap;
 }
 
+/**
+ * Builds the root (Level 0) L-IA ecosystem constellation combining Core, Repositories, and Subsystems.
+ * @param {{nodes: Array<Object>, links: Array<Object>}} data - Raw exported graph payload.
+ * @param {Map<string, Array<Object>>} repoFilesMap - Repository-to-files index from `buildRepoFilesIndex`.
+ * @returns {{nodes: Array<Object>, links: Array<Object>}} Level 0 constellation nodes and links.
+ */
 export function buildLevel0Constellation(data, repoFilesMap) {
   const repos = data.nodes.filter(n => n.group === 'Repository').map(repo => {
     const repoFiles = repoFilesMap.get(repo.raw_id) || [];
@@ -124,6 +167,13 @@ export function buildLevel0Constellation(data, repoFilesMap) {
   return { nodes, links };
 }
 
+/**
+ * Produces a clean Level 0 view snapshot ready to load into the 3D force graph.
+ * @param {Array<Object>} level0Nodes - Prebuilt Level 0 constellation nodes.
+ * @param {Array<Object>} level0Links - Prebuilt Level 0 constellation links.
+ * @param {string} lang - Active UI language code (`'en'` or `'es'`).
+ * @returns {{level: number, title: string, repoName: string, nodes: Array<Object>, links: Array<Object>}} Level 0 view descriptor.
+ */
 export function buildLevel0View(level0Nodes, level0Links, lang) {
   return {
     level: 0,
@@ -138,6 +188,13 @@ export function buildLevel0View(level0Nodes, level0Links, lang) {
   };
 }
 
+/**
+ * Builds a drill-down view for a virtual L-IA ecosystem subsystem and its virtual child nodes.
+ * @param {{node: Object, label: string}} frame - Navigation frame representing the subsystem.
+ * @param {number} level - Current navigation depth.
+ * @param {string} activeRepoName - Active repository context name for prompt synchronization.
+ * @returns {{level: number, title: string, repoName: string, nodes: Array<Object>, links: Array<Object>}} Subsystem scope view.
+ */
 function buildSubsystemView(frame, level, activeRepoName) {
   const cleanParent = stripLayoutProps(frame.node);
   const centerNode = { ...cleanParent, id: ACTIVE_PARENT_ID, group: 'Core', label: frame.label, enterable: false };
@@ -163,6 +220,13 @@ function buildSubsystemView(frame, level, activeRepoName) {
   };
 }
 
+/**
+ * Projects the visible child folders, files, coupled pairs, decisions, and SUPERSEDES links
+ * for the current recursive navigation frame.
+ * @param {{type: string, repo: string, prefix?: string, label: string, node: Object}} frame - Current navigation stack frame.
+ * @param {{rawGraphData: {nodes: Array<Object>, links: Array<Object>}, repoFilesMap: Map<string, Array<Object>>, level: number, activeRepoName: string}} context - Graph state and scope metadata.
+ * @returns {{level: number, title: string, repoName: string, nodes: Array<Object>, links: Array<Object>}} Scoped graph view for the active level.
+ */
 export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, level, activeRepoName }) {
   if (frame.type === 'subsystem') {
     return buildSubsystemView(frame, level, activeRepoName);
@@ -252,6 +316,12 @@ export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, 
   });
 
   const pairMap = new Map();
+  /**
+   * Accumulates pairwise co-occurrence counts across files sharing a commit or decision.
+   * @param {Map<string, Set<string>>} groupMap - Map from commit/decision ID to connected file IDs.
+   * @param {'commit'|'decision'} kind - Relationship category being aggregated.
+   * @returns {void}
+   */
   const addCoupledPairs = (groupMap, kind) => {
     groupMap.forEach(groupFiles => {
       const arr = [...groupFiles].sort();
@@ -308,6 +378,9 @@ export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, 
       ...stripLayoutProps(d),
       repoName: frame.repo,
       enterable: false,
+      status: d.status || 'active',
+      superseded_reason: d.superseded_reason || '',
+      superseded_by: d.superseded_by || '',
       description_en: d.meta || d.label,
       description_es: d.meta || d.label
     }));
@@ -317,11 +390,27 @@ export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, 
     return { source: decId, target: targetId, type: 'APPLIES_TO' };
   });
 
+  const visibleDecisionIds = new Set(decisionNodes.map(d => d.id));
+  const supersedesLinks = rawGraphData.links
+    .filter(l => {
+      if (l.type !== 'SUPERSEDES') return false;
+      const src = getLinkEndpointId(l.source);
+      const tgt = getLinkEndpointId(l.target);
+      return visibleDecisionIds.has(src) && visibleDecisionIds.has(tgt);
+    })
+    .map(l => ({
+      source: getLinkEndpointId(l.source),
+      target: getLinkEndpointId(l.target),
+      type: 'SUPERSEDES',
+      reason: l.reason || ''
+    }));
+
   const links = [
     ...folderNodes.map(f => ({ source: centerNode.id, target: f.id, type: 'CONTAINS' })),
     ...fileNodes.map(f => ({ source: centerNode.id, target: f.id, type: 'CONTAINS' })),
     ...decisionNodes.map(d => ({ source: centerNode.id, target: d.id, type: 'GUARDRAIL' })),
     ...decisionLinks,
+    ...supersedesLinks,
     ...lateralLinks
   ];
 

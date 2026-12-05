@@ -1,3 +1,9 @@
+/**
+ * @fileoverview Main frontend controller for the L-IA 3D Context Graph HUD: manages ForceGraph3D
+ * initialization, recursive scope navigation, smooth arc camera tweening, inspector and
+ * decision lifecycle UI rendering, bilingual switching, and backend API queries.
+ */
+
 import * as THREE from 'https://esm.sh/three@0.187.0';
 import ForceGraph3D from 'https://esm.sh/3d-force-graph@1.76.0?deps=three@0.187.0';
 import { UnrealBloomPass } from 'https://esm.sh/three@0.187.0/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -60,13 +66,32 @@ let lastNodeClick = { id: null, time: 0 };
 let lastBgClickTime = 0;
 let toastTimer = null;
 
+/**
+ * Selects the Three.js filament material for a link based on link type and node selection state.
+ * Styles `SUPERSEDES` edges in translucent coral (`rgba(251, 113, 133, 0.50)`) to distinguish
+ * historical decision evolution from structural dependencies.
+ * @param {{source: string|Object, target: string|Object, type?: string, lateral?: boolean}} l - Graph link object.
+ * @returns {THREE.MeshBasicMaterial} Material instance from `LINK_MATERIALS`.
+ */
 function getLinkMaterial(l) {
+  if (l.type === 'SUPERSEDES') {
+    if (selectedNodeId !== null) {
+      return isConnected(l, selectedNodeId)
+        ? LINK_MATERIALS.supersedesActive
+        : LINK_MATERIALS.supersedesDimmed;
+    }
+    return LINK_MATERIALS.supersedes;
+  }
   if (selectedNodeId !== null) {
     return isConnected(l, selectedNodeId) ? LINK_MATERIALS.active : LINK_MATERIALS.dimmed;
   }
   return l.lateral ? LINK_MATERIALS.lateral : LINK_MATERIALS.idle;
 }
 
+/**
+ * Refreshes node selection scaling and forces ForceGraph3D to re-evaluate link materials and widths.
+ * @returns {void}
+ */
 function updateSelectionVisuals() {
   updateNodeSelectionVisuals(selectedNodeId);
   if (graph3D) {
@@ -79,6 +104,12 @@ function updateSelectionVisuals() {
 const CAMERA_SECONDS = 1.4;
 let cameraTween = null;
 
+/**
+ * Starts a smooth spherical-arc camera tween toward a new eye position and look-at target.
+ * @param {THREE.Vector3} position - Destination camera position in world coordinates.
+ * @param {THREE.Vector3} target - Destination orbit-controls look-at target.
+ * @returns {void}
+ */
 function flyTo(position, target) {
   if (!graph3D) return;
   const camera = graph3D.camera();
@@ -101,12 +132,21 @@ function flyTo(position, target) {
   controls.enabled = false;
 }
 
+/**
+ * Cancels any active camera tween and restores interactive orbit controls.
+ * @returns {void}
+ */
 function stopCameraTween() {
   if (!cameraTween) return;
   cameraTween = null;
   graph3D.controls().enabled = true;
 }
 
+/**
+ * Advances the active camera arc tween for the current animation frame.
+ * @param {number} delta - Frame delta time in seconds.
+ * @returns {void}
+ */
 function animateCamera(delta) {
   if (!cameraTween) return;
   const c = cameraTween;
@@ -127,6 +167,11 @@ function animateCamera(delta) {
   if (t === 1) stopCameraTween();
 }
 
+/**
+ * Converts a node's simulation coordinates into world space accounting for graph rotation.
+ * @param {{x?: number, y?: number, z?: number}} node - Graph node object.
+ * @returns {THREE.Vector3} Node world-space position vector.
+ */
 function worldPositionOf(node) {
   const pos = new THREE.Vector3(node.x || 0, node.y || 0, node.z || 0);
   if (graphObject) {
@@ -136,6 +181,11 @@ function worldPositionOf(node) {
   return pos;
 }
 
+/**
+ * Frames the selected node and pulls back far enough to keep its connected neighbors visible.
+ * @param {Object} node - Selected graph node with populated coordinates.
+ * @returns {void}
+ */
 // Centers the node and backs off enough to keep its connections on screen
 function focusCameraOnNode(node) {
   if (!graph3D || !node || node.x === undefined) return;
@@ -157,6 +207,10 @@ function focusCameraOnNode(node) {
   flyTo(target.clone().addScaledVector(dir, distance), target);
 }
 
+/**
+ * Applies the active `I18N` language strings to static HUD labels, controls, breadcrumbs, and filter pills.
+ * @returns {void}
+ */
 // ---- HUD & Inspection ----
 function applyLanguage() {
   const t = I18N[currentLang];
@@ -175,6 +229,12 @@ function applyLanguage() {
   syncFilterBar();
 }
 
+/**
+ * Displays a temporary status toast banner at the bottom of the graph viewport.
+ * @param {string} message - Localized message text to display.
+ * @param {number} [durationMs=2200] - Visibility duration in milliseconds.
+ * @returns {void}
+ */
 function showHudToast(message, durationMs = 2200) {
   const el = document.getElementById('hud-toast');
   if (!el) return;
@@ -186,6 +246,10 @@ function showHudToast(message, durationMs = 2200) {
   }, durationMs);
 }
 
+/**
+ * Synchronizes the header Back/ROOT button state and label with `navStack.length`.
+ * @returns {void}
+ */
 function syncBackControl() {
   const btn = document.getElementById('btn-back');
   if (!btn) return;
@@ -203,6 +267,10 @@ function syncBackControl() {
   }
 }
 
+/**
+ * Enables a browser unload confirmation prompt while drilled below Level 0 to protect navigation state.
+ * @returns {void}
+ */
 function syncUnloadProtection() {
   if (navStack.length > 0) {
     window.onbeforeunload = e => {
@@ -215,6 +283,12 @@ function syncUnloadProtection() {
   }
 }
 
+/**
+ * Fetches LLM prompt context and optional file blast-radius details from `/api/context/{repoName}`.
+ * @param {string|null} [focusFile=null] - Optional repository-relative file path to analyze.
+ * @param {string} [repoName=activeRepoName] - Target repository name.
+ * @returns {Promise<Object>} Parsed JSON response containing `prompt_context`, `hotspots`, and `blast_radius`.
+ */
 async function refreshContext(focusFile = null, repoName = activeRepoName) {
   const params = new URLSearchParams({ lang: currentLang });
   if (focusFile) params.set('focus_file', focusFile);
@@ -225,6 +299,12 @@ async function refreshContext(focusFile = null, repoName = activeRepoName) {
   return data;
 }
 
+/**
+ * Renders 2-hop blast radius details (co-modified files and active guardrails) in the inspector card.
+ * @param {string} filePath - Inspected file path.
+ * @param {{coupled_files?: Array<Object>, active_decisions?: Array<Object>}|null} blastRadius - Blast radius payload.
+ * @returns {void}
+ */
 function renderBlastRadiusDetails(filePath, blastRadius) {
   const t = I18N[currentLang];
   const br = blastRadius || { coupled_files: [], active_decisions: [] };
@@ -238,6 +318,12 @@ function renderBlastRadiusDetails(filePath, blastRadius) {
   `;
 }
 
+/**
+ * Selects and focuses a node, triggers a synaptic burst, and populates the inspector card
+ * including file blast radius or decision lifecycle status (`ACTIVE GUARDRAIL` vs `SUPERSEDED`).
+ * @param {Object} node - Clicked or selected graph node object.
+ * @returns {Promise<void>}
+ */
 async function inspectNode(node) {
   const t = I18N[currentLang];
   selectedNodeId = node.id;
@@ -273,6 +359,24 @@ async function inspectNode(node) {
     metricsHtml = node.subfolderCount > 0
       ? `<br/><strong>${t.modulesLabel}:</strong> ${node.subfolderCount} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount}`
       : `<br/><strong>${t.filesLabel}:</strong> ${node.fileCount}`;
+  } else if (node.group === 'Decision') {
+    const isSuperseded = node.status === 'superseded';
+    const statusClass = isSuperseded ? 'decision-status-superseded' : 'decision-status-active';
+    const statusLabel = isSuperseded ? t.supersededGuardrail : t.activeGuardrail;
+    const supersededDetails = isSuperseded
+      ? `
+        <div class="decision-lifecycle-meta">
+          <div><strong>${escapeHtml(t.replacedBy)}:</strong> <code>${escapeHtml(node.superseded_by || t.none)}</code></div>
+          <div><strong>${escapeHtml(t.supersedeReason)}:</strong> ${escapeHtml(node.superseded_reason || t.none)}</div>
+        </div>
+      `
+      : '';
+    metricsHtml = `
+      <div class="decision-status-row">
+        <span class="decision-status-badge ${statusClass}">${escapeHtml(statusLabel)}</span>
+      </div>
+      ${supersededDetails}
+    `;
   }
 
   const hintHtml = node.enterable
@@ -289,6 +393,10 @@ async function inspectNode(node) {
   `;
 }
 
+/**
+ * Renders the interactive navigation breadcrumb trail reflecting `navStack`.
+ * @returns {void}
+ */
 function renderBreadcrumb() {
   const t = I18N[currentLang];
   const crumbBar = document.getElementById('breadcrumb-bar');
@@ -315,6 +423,10 @@ function renderBreadcrumb() {
   });
 }
 
+/**
+ * Rebuilds the group-filter badge bar for node types present at the active scope level.
+ * @returns {void}
+ */
 function syncFilterBar() {
   const filterBar = document.getElementById('filter-bar');
   const presentGroups = GROUP_ORDER.filter(g => currentLevelNodes.some(n => n.group === g));
@@ -342,6 +454,11 @@ function syncFilterBar() {
   });
 }
 
+/**
+ * Populates and toggles the sidebar file selector dropdown for visible File nodes.
+ * @param {Array<Object>} visibleNodes - Filtered nodes currently rendered in the 3D scene.
+ * @returns {void}
+ */
 function syncFileSelector(visibleNodes) {
   const selector = document.getElementById('file-selector');
   const visibleFiles = visibleNodes.filter(n => n.group === 'File');
@@ -378,6 +495,11 @@ function syncFileSelector(visibleNodes) {
   selector.hidden = false;
 }
 
+/**
+ * Filters `currentLevelNodes` and `currentLevelLinks` by active group toggles and pushes
+ * the resulting graph payload into ForceGraph3D, resetting comets and HUD metrics.
+ * @returns {void}
+ */
 function renderActiveLevelGraph() {
   if (!graph3D) return;
   const visibleNodes = currentLevelNodes.filter(n => activeGroups.has(n.group));
@@ -388,6 +510,7 @@ function renderActiveLevelGraph() {
       source: getLinkEndpointId(l.source),
       target: getLinkEndpointId(l.target),
       type: l.type,
+      reason: l.reason || '',
       lateral: Boolean(l.lateral),
       sharedCommits: l.sharedCommits || 0,
       sharedDecisions: l.sharedDecisions || 0
@@ -411,6 +534,11 @@ function renderActiveLevelGraph() {
     `[${levelLabel}]  NODES: ${visibleNodes.length}/${currentLevelNodes.length}  |  SYNAPSES: ${visibleLinks.length}`;
 }
 
+/**
+ * Projects the active `navStack` level, resets filters and selection, updates HUD controls,
+ * renders the 3D graph, and flies the camera to the overview distance.
+ * @returns {void}
+ */
 function activateCurrentView() {
   const view = navStack.length === 0
     ? buildLevel0View(level0Nodes, level0Links, currentLang)
@@ -440,6 +568,11 @@ function activateCurrentView() {
   document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
 }
 
+/**
+ * Drills down into an enterable Repository, Subsystem, or Folder node by pushing a frame onto `navStack`.
+ * @param {Object} node - Target node to enter.
+ * @returns {void}
+ */
 function enterNode(node) {
   if (!node || !node.enterable) return;
   if (node.group === 'Repository') {
@@ -476,6 +609,11 @@ function enterNode(node) {
   }
 }
 
+/**
+ * Navigates directly up the breadcrumb hierarchy to the requested stack depth.
+ * @param {number} depth - Target `navStack` length (`0` returns to Level 0 ecosystem).
+ * @returns {void}
+ */
 function navigateToDepth(depth) {
   const targetDepth = Math.max(0, Math.min(depth, navStack.length));
   if (targetDepth === navStack.length) return;
@@ -487,6 +625,10 @@ function navigateToDepth(depth) {
   activateCurrentView();
 }
 
+/**
+ * Pops one level off `navStack` and reactivates the parent scope view.
+ * @returns {void}
+ */
 function goBackLevel() {
   if (navStack.length === 0) return;
   navStack.pop();
@@ -497,11 +639,19 @@ function goBackLevel() {
   activateCurrentView();
 }
 
+/**
+ * Flies the camera back to the centered constellation overview position.
+ * @returns {void}
+ */
 function showOverview() {
   if (!graph3D) return;
   flyTo(new THREE.Vector3(0, 0, OVERVIEW_DISTANCE), new THREE.Vector3(0, 0, 0));
 }
 
+/**
+ * Clears the active node selection, restores default inspector text, and returns to overview.
+ * @returns {void}
+ */
 function clearSelection() {
   if (selectedNodeId === null) return;
   selectedNodeId = null;
@@ -512,6 +662,11 @@ function clearSelection() {
   showOverview();
 }
 
+/**
+ * Fetches `/api/graph`, initializes ForceGraph3D, bloom post-processing, spatial backdrop,
+ * animation loop, resize observer, and initial Level 0 context.
+ * @returns {Promise<void>}
+ */
 async function initGraph() {
   const container = document.getElementById('network');
   const res = await fetch('/api/graph');
@@ -539,6 +694,7 @@ async function initGraph() {
     .linkMaterial(getLinkMaterial)
     .linkWidth(l => {
       if (isConnected(l, selectedNodeId)) return 1.2;
+      if (l.type === 'SUPERSEDES') return 0.75;
       return l.lateral ? 0.35 : 0.4;
     })
     .cooldownTime(Infinity)
@@ -597,6 +753,11 @@ async function initGraph() {
   let bloomLevel = 1; // fades the bloom down while a node is selected
   const clock = new THREE.Clock();
   let previous = 0;
+  /**
+   * Main `requestAnimationFrame` render loop updating nodes, comets, camera tweens,
+   * heartbeat bloom, orbital drift, and spatial backdrop rings.
+   * @returns {void}
+   */
   function animateSpace() {
     requestAnimationFrame(animateSpace);
     const time = clock.getElapsedTime();
@@ -698,6 +859,10 @@ document.getElementById('cypher-presets').addEventListener('change', e => {
   runCypher();
 });
 
+/**
+ * Executes a read-only Cypher query against `/api/cypher` and prints the JSON response.
+ * @returns {Promise<void>}
+ */
 async function runCypher() {
   const query = document.getElementById('cypher-input').value;
   const accordion = document.getElementById('accordion-cypher');

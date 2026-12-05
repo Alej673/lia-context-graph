@@ -456,3 +456,46 @@ textarea:focus {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+
+.decision-status-row {
+  margin-top: 8px;
+}
+
+.decision-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+
+.decision-status-active {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+}
+
+.decision-status-superseded {
+  background: rgba(245, 158, 11, 0.12);
+  color: #d9a043;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.decision-lifecycle-meta {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: rgba(245, 158, 11, 0.06);
+  border-left: 2px solid rgba(245, 158, 11, 0.45);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.decision-lifecycle-meta strong {
+  color: #e5c07b;
+}

@@ -1,3 +1,8 @@
+/**
+ * @fileoverview Static configuration, color palette, virtual L-IA ecosystem definitions,
+ * repository metadata, and bilingual (EN/ES) I18N dictionary for the 3D Context Graph HUD.
+ */
+
 // Role-based palette avoiding blue saturation against the #080c14 / #22d3ee dome
 export const GROUP_COLORS = {
   Core: '#00f2fe',        // L-IA Core (cyan)
@@ -21,6 +26,11 @@ export const GROUP_BADGE_CLASS = {
 };
 export const ACTIVE_PARENT_ID = 'Core:ActiveParent';
 
+/**
+ * Resolves the display hex color for a constellation node based on its group.
+ * @param {{group?: string}} node - Graph node object containing a group identifier.
+ * @returns {string} Hex color string for the node's group, or a muted slate fallback.
+ */
 export function getNodeColor(node) {
   return GROUP_COLORS[node.group] || '#94a3b8';
 }
@@ -113,6 +123,10 @@ export const I18N = {
     ecosystemRoot: 'L-IA Ecosystem',
     levelTag: 'Level',
     none: 'None',
+    activeGuardrail: 'ACTIVE GUARDRAIL',
+    supersededGuardrail: 'SUPERSEDED',
+    replacedBy: 'Replaced by',
+    supersedeReason: 'Reason',
     groups: {
       Core: 'L-IA Core',
       Repository: 'Repository',
@@ -145,6 +159,10 @@ export const I18N = {
     ecosystemRoot: 'Ecosistema L-IA',
     levelTag: 'Nivel',
     none: 'Ninguno',
+    activeGuardrail: 'GUARDRAIL ACTIVO',
+    supersededGuardrail: 'REEMPLAZADA',
+    replacedBy: 'Reemplazada por',
+    supersedeReason: 'Motivo',
     groups: {
       Core: 'Núcleo L-IA',
       Repository: 'Repositorio',

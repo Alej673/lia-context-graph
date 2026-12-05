@@ -110,12 +110,13 @@ class ContextGraphEngine:
         rationale: str,
         target_files: list[str],
     ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
         self._run(
             """
             MERGE (s:Session {id: $session_id})
             MERGE (d:Decision {id: $decision_id})
-            ON CREATE SET d.title = $title, d.rationale = $rationale
-            ON MATCH SET d.title = $title, d.rationale = $rationale
+            ON CREATE SET d.title = $title, d.rationale = $rationale, d.status = 'active', d.created_at = $now
+            ON MATCH SET d.title = $title, d.rationale = $rationale, d.status = coalesce(d.status, 'active')
             MERGE (s)-[:MADE_DECISION]->(d)
             """,
             {
@@ -123,6 +124,7 @@ class ContextGraphEngine:
                 "decision_id": decision_id,
                 "title": title,
                 "rationale": rationale,
+                "now": now,
             },
         )
         for file_path in target_files:
@@ -135,13 +137,96 @@ class ContextGraphEngine:
                 {"decision_id": decision_id, "path": file_path},
             )
 
+    def supersede_decision(
+        self,
+        old_decision_id: str,
+        new_decision_id: str,
+        session_id: str,
+        title: str,
+        rationale: str,
+        reason: str,
+        target_files: list[str],
+    ) -> dict:
+        """
+        Evolves an architectural decision without losing historical provenance:
+        marks `old_decision_id` as 'superseded', creates/updates `new_decision_id` as 'active',
+        and creates `(new)-[:SUPERSEDES {reason, created_at}]->(old)`.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+
+        self._run(
+            """
+            MATCH (old:Decision {id: $old_id})
+            SET old.status = 'superseded',
+                old.superseded_by = $new_id,
+                old.superseded_reason = $reason,
+                old.superseded_at = $now
+            """,
+            {
+                "old_id": old_decision_id,
+                "new_id": new_decision_id,
+                "reason": reason,
+                "now": now,
+            },
+        )
+
+        self._run(
+            """
+            MERGE (s:Session {id: $session_id})
+            MERGE (new:Decision {id: $new_id})
+            ON CREATE SET new.title = $title, new.rationale = $rationale, new.status = 'active', new.created_at = $now
+            ON MATCH SET new.title = $title, new.rationale = $rationale, new.status = 'active'
+            MERGE (s)-[:MADE_DECISION]->(new)
+            """,
+            {
+                "session_id": session_id,
+                "new_id": new_decision_id,
+                "title": title,
+                "rationale": rationale,
+                "now": now,
+            },
+        )
+
+        self._run(
+            """
+            MATCH (new:Decision {id: $new_id}), (old:Decision {id: $old_id})
+            MERGE (new)-[r:SUPERSEDES]->(old)
+            SET r.reason = $reason,
+                r.created_at = coalesce(r.created_at, $now)
+            """,
+            {
+                "new_id": new_decision_id,
+                "old_id": old_decision_id,
+                "reason": reason,
+                "now": now,
+            },
+        )
+
+        for file_path in target_files:
+            self._run(
+                """
+                MERGE (new:Decision {id: $new_id})
+                MERGE (f:File {path: $path})
+                MERGE (new)-[:APPLIES_TO]->(f)
+                """,
+                {"new_id": new_decision_id, "path": file_path},
+            )
+
+        return {
+            "old_decision_id": old_decision_id,
+            "new_decision_id": new_decision_id,
+            "status": "active",
+            "reason": reason,
+        }
+
     def get_file_impact(self, file_path: str) -> list[dict]:
-        """Retrieves commits and technical decisions linked to a file."""
+        """Retrieves commits and active technical decisions linked to a file."""
         return self._run(
             """
             MATCH (f:File {path: $path})
             OPTIONAL MATCH (c:Commit)-[:MODIFIED]->(f)
             OPTIONAL MATCH (d:Decision)-[:APPLIES_TO]->(f)
+            WHERE d IS NULL OR coalesce(d.status, 'active') = 'active'
             RETURN f.path AS file,
                    collect(DISTINCT c.message) AS commits,
                    collect(DISTINCT d.title) AS decisions
@@ -150,12 +235,13 @@ class ContextGraphEngine:
         )
 
     def get_file_hotspots(self, repo_name: str, limit: int = 8) -> list[dict]:
-        """Returns the most frequently modified files and those with the most decisions in a repo."""
+        """Returns the most frequently modified files and those with the most active decisions in a repo."""
         return self._run(
             """
             MATCH (f:File)-[:BELONGS_TO]->(r:Repository {name: $repo_name})
             OPTIONAL MATCH (c:Commit)-[:MODIFIED]->(f)
             OPTIONAL MATCH (d:Decision)-[:APPLIES_TO]->(f)
+            WHERE d IS NULL OR coalesce(d.status, 'active') = 'active'
             RETURN f.path AS file,
                    f.extension AS ext,
                    count(DISTINCT c) AS commit_count,
@@ -170,7 +256,7 @@ class ContextGraphEngine:
         """
         Computes the 2-hop blast radius of a file:
         1) Other files historically modified in the same commits (co-occurrence).
-        2) Active architectural decisions that apply directly to the file.
+        2) Active architectural decisions that apply directly to the file (excluding superseded ones).
         """
         coupled = self._run(
             """
@@ -188,6 +274,7 @@ class ContextGraphEngine:
         decisions = self._run(
             """
             MATCH (d:Decision)-[:APPLIES_TO]->(target:File {path: $path})
+            WHERE coalesce(d.status, 'active') = 'active'
             OPTIONAL MATCH (s:Session)-[:MADE_DECISION]->(d)
             RETURN d.id AS id,
                    d.title AS title,
@@ -216,6 +303,7 @@ class ContextGraphEngine:
             """
             MATCH (s:Session)-[:WORKS_ON]->(r:Repository {name: $repo_name})
             MATCH (s)-[:MADE_DECISION]->(d:Decision)
+            WHERE coalesce(d.status, 'active') = 'active'
             RETURN DISTINCT d.title AS title, d.rationale AS rationale
             LIMIT $limit
             """,
@@ -265,7 +353,7 @@ class ContextGraphEngine:
         return "\n".join(lines)
 
     def export_full_graph(self) -> dict:
-        """Serializes nodes and edges for web visualization."""
+        """Serializes nodes and edges for web visualization, preserving decision lifecycle history."""
         nodes = []
         seen_ids = set()
 
@@ -275,7 +363,18 @@ class ContextGraphEngine:
             ("Folder", "MATCH (n:Folder) RETURN n.id AS id, n.name AS label, n.repo AS meta"),
             ("Commit", "MATCH (n:Commit) RETURN n.hash AS id, n.message AS label, n.timestamp AS meta"),
             ("File", "MATCH (n:File) RETURN n.path AS id, n.path AS label, n.extension AS meta"),
-            ("Decision", "MATCH (n:Decision) RETURN n.id AS id, n.title AS label, n.rationale AS meta"),
+            (
+                "Decision",
+                """
+                MATCH (n:Decision)
+                RETURN n.id AS id,
+                       n.title AS label,
+                       n.rationale AS meta,
+                       coalesce(n.status, 'active') AS status,
+                       coalesce(n.superseded_reason, '') AS superseded_reason,
+                       coalesce(n.superseded_by, '') AS superseded_by
+                """,
+            ),
         ]
 
         for group, q in queries:
@@ -283,15 +382,20 @@ class ContextGraphEngine:
                 node_id = f"{group}:{row['id']}"
                 if node_id not in seen_ids:
                     seen_ids.add(node_id)
-                    nodes.append(
-                        {
-                            "id": node_id,
-                            "raw_id": row["id"],
-                            "label": row["label"] or row["id"],
-                            "group": group,
-                            "meta": row.get("meta") or "",
-                        }
-                    )
+                    node_payload = {
+                        "id": node_id,
+                        "raw_id": row["id"],
+                        "label": row["label"] or row["id"],
+                        "group": group,
+                        "meta": row.get("meta") or "",
+                    }
+                    if group == "Decision":
+                        node_payload["status"] = row.get("status") or "active"
+                        if row.get("superseded_reason"):
+                            node_payload["superseded_reason"] = row["superseded_reason"]
+                        if row.get("superseded_by"):
+                            node_payload["superseded_by"] = row["superseded_by"]
+                    nodes.append(node_payload)
 
         edge_queries = [
             ("Session", "Repository", "MATCH (a:Session)-[r:WORKS_ON]->(b:Repository) RETURN a.id AS src, b.name AS dst, type(r) AS rel"),
@@ -301,18 +405,20 @@ class ContextGraphEngine:
             ("Decision", "File", "MATCH (a:Decision)-[r:APPLIES_TO]->(b:File) RETURN a.id AS src, b.path AS dst, type(r) AS rel"),
             ("File", "Folder", "MATCH (a:File)-[r:IN_FOLDER]->(b:Folder) RETURN a.path AS src, b.id AS dst, type(r) AS rel"),
             ("Folder", "Repository", "MATCH (a:Folder)-[r:BELONGS_TO]->(b:Repository) RETURN a.id AS src, b.name AS dst, type(r) AS rel"),
+            ("Decision", "Decision", "MATCH (a:Decision)-[r:SUPERSEDES]->(b:Decision) RETURN a.id AS src, b.id AS dst, type(r) AS rel, coalesce(r.reason, '') AS reason"),
         ]
 
         links = []
         for src_grp, dst_grp, q in edge_queries:
             for row in self._run(q):
-                links.append(
-                    {
-                        "source": f"{src_grp}:{row['src']}",
-                        "target": f"{dst_grp}:{row['dst']}",
-                        "type": row["rel"],
-                    }
-                )
+                link_payload = {
+                    "source": f"{src_grp}:{row['src']}",
+                    "target": f"{dst_grp}:{row['dst']}",
+                    "type": row["rel"],
+                }
+                if row.get("reason"):
+                    link_payload["reason"] = row["reason"]
+                links.append(link_payload)
 
         return {"nodes": nodes, "links": links}
 

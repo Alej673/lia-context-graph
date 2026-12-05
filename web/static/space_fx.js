@@ -1,3 +1,9 @@
+/**
+ * @fileoverview Three.js visual effects for the 3D Context Graph: additive filament link
+ * materials, morphing polyhedral constellation nodes, synaptic comets/bursts, orbital
+ * kinematics, and the spatial dome and HUD halo backdrop.
+ */
+
 import * as THREE from 'https://esm.sh/three@0.187.0';
 import {
   ACCENT,
@@ -14,6 +20,12 @@ export const SETTLE_SECONDS = 2.2;
 
 export const animatedNodes = new Map();
 
+/**
+ * Creates a translucent additive Three.js material for graph link filaments.
+ * @param {string|number} color - Hex color string or numeric color value.
+ * @param {number} opacity - Material opacity in the `[0, 1]` range.
+ * @returns {THREE.MeshBasicMaterial} Configured additive basic material.
+ */
 // Additive translucent materials so links blend like fine energy filaments instead of solid tubes
 const linkMaterial = (color, opacity) => new THREE.MeshBasicMaterial({
   color,
@@ -24,15 +36,23 @@ const linkMaterial = (color, opacity) => new THREE.MeshBasicMaterial({
 });
 
 export const LINK_MATERIALS = {
-  active: linkMaterial('#38bdf8', 0.48),     // luminous filament when connected to selected node
-  idle: linkMaterial('#46afe1', 0.16),       // subtle structural tether
-  lateral: linkMaterial('#22d3ee', 0.14),    // lateral co-occurrence link
-  dimmed: linkMaterial('#38bdf8', 0.05)      // background links when another node is focused
+  active: linkMaterial('#38bdf8', 0.48),           // luminous filament when connected to selected node
+  idle: linkMaterial('#46afe1', 0.16),             // subtle structural tether
+  lateral: linkMaterial('#22d3ee', 0.14),          // lateral co-occurrence link
+  dimmed: linkMaterial('#38bdf8', 0.05),           // background links when another node is focused
+  supersedes: linkMaterial('#fb7185', 0.50),       // translucent coral rgba(251, 113, 133, 0.50) for decision evolution
+  supersedesActive: linkMaterial('#fb7185', 0.85), // highlighted SUPERSEDES link when connected node is selected
+  supersedesDimmed: linkMaterial('#fb7185', 0.15)  // dimmed SUPERSEDES link when an unrelated node is selected
 };
 
 // ---- Glow & Procedural Geometry ----
 const glowTextureCache = {};
 
+/**
+ * Generates or retrieves a cached radial glow canvas texture for a given hex color.
+ * @param {string} hexColor - Hex color string (e.g. `'#22d3ee'`).
+ * @returns {THREE.CanvasTexture} Cached radial glow texture.
+ */
 function getGlowTexture(hexColor) {
   if (glowTextureCache[hexColor]) return glowTextureCache[hexColor];
   const size = 128;
@@ -59,6 +79,11 @@ const BEAT_PERIOD = 2.4;
 const SHAPE_HOLD = 6.0;
 const SHAPE_MORPH = 2.4;
 
+/**
+ * Computes a periodic double-pulse heartbeat intensity at the given timestamp.
+ * @param {number} time - Elapsed time in seconds.
+ * @returns {number} Normalized pulse amplitude in `[0, 1]`.
+ */
 export function heartbeat(time) {
   const x = (((time / BEAT_PERIOD) % 1) + 1) % 1;
   const bump = (center, width) => Math.exp(-(((x - center) / width) ** 2));
@@ -68,6 +93,11 @@ export function heartbeat(time) {
 const EDGE_COUNT = 30;
 const CORE_TEMPLATE = new THREE.IcosahedronGeometry(1, 3);
 
+/**
+ * Extracts normalized edge-segment and ray-projected core vertex arrays from a polyhedron geometry.
+ * @param {THREE.BufferGeometry} solid - Source Platonic solid geometry.
+ * @returns {{edges: Float32Array, core: Float32Array}} Morphable wireframe and solid core vertex buffers.
+ */
 function describeShape(solid) {
   const raw = new THREE.EdgesGeometry(solid).attributes.position.array;
   const segments = [];
@@ -119,12 +149,27 @@ const SHAPES = [
   new THREE.DodecahedronGeometry(1, 0)
 ].map(describeShape);
 
+/**
+ * Linearly interpolates a Three.js buffer attribute between two vertex buffers.
+ * @param {THREE.BufferAttribute} attribute - Target position attribute to mutate in place.
+ * @param {Float32Array} from - Source vertex coordinates.
+ * @param {Float32Array} to - Destination vertex coordinates.
+ * @param {number} mix - Interpolation factor in `[0, 1]`.
+ * @returns {void}
+ */
 function morphInto(attribute, from, to, mix) {
   const out = attribute.array;
   for (let i = 0; i < out.length; i++) out[i] = from[i] + (to[i] - from[i]) * mix;
   attribute.needsUpdate = true;
 }
 
+/**
+ * Builds the 3D Three.js object for a graph node (morphing polyhedron, glow sprite, and optional mini-orbit)
+ * and registers it in `animatedNodes`.
+ * @param {Object} node - Graph node descriptor.
+ * @param {string|null} [selectedNodeId=null] - Currently selected node ID for initial scaling.
+ * @returns {THREE.Group} Three.js group representing the constellation node.
+ */
 export function createConstellationNode(node, selectedNodeId = null) {
   const isSelected = node.id === selectedNodeId;
   const color = getNodeColor(node);
@@ -203,6 +248,11 @@ export function createConstellationNode(node, selectedNodeId = null) {
   return group;
 }
 
+/**
+ * Updates cached visual scale, halo size, and selection flash across all animated nodes.
+ * @param {string|null} selectedNodeId - Currently selected node ID, or `null` when cleared.
+ * @returns {void}
+ */
 export function updateNodeSelectionVisuals(selectedNodeId) {
   animatedNodes.forEach((item, id) => {
     const selected = id === selectedNodeId;
@@ -213,6 +263,13 @@ export function updateNodeSelectionVisuals(selectedNodeId) {
   });
 }
 
+/**
+ * Advances a single node's shape morph, heartbeat pulse, glow opacity, and mini-orbit rotation.
+ * @param {Object} item - Registered animation state from `animatedNodes`.
+ * @param {number} time - Elapsed clock time in seconds.
+ * @param {number} delta - Frame delta time in seconds.
+ * @returns {void}
+ */
 export function animateNode(item, time, delta) {
   const dist = Math.hypot(item.node.x || 0, item.node.y || 0, item.node.z || 0);
   const beat = heartbeat(time - dist * 0.006);
@@ -249,12 +306,24 @@ let commsGroup = null;
 let comets = [];
 let bursts = [];
 
+/**
+ * Creates and attaches the Three.js container group that holds ambient comets and synaptic bursts.
+ * @param {THREE.Object3D} parentObject - Scene or graph root object to attach the comms group to.
+ * @returns {THREE.Group} Newly created comms group.
+ */
 export function initCommsGroup(parentObject) {
   commsGroup = new THREE.Group();
   parentObject.add(commsGroup);
   return commsGroup;
 }
 
+/**
+ * Spawns a multi-sprite glowing comet along a graph link.
+ * @param {{source: Object, target: Object}} link - Link traversed by the comet.
+ * @param {number} offset - Initial negative progress offset used to stagger comets.
+ * @param {string} color - Hex color string for the comet trail.
+ * @returns {{link: Object, dots: Array<THREE.Sprite>, progress: number}} Comet state record.
+ */
 function createComet(link, offset, color) {
   const dots = [];
   for (let i = 0; i < TRAIL_LENGTH; i++) {
@@ -271,10 +340,20 @@ function createComet(link, offset, color) {
   return { link, dots, progress: -offset };
 }
 
+/**
+ * Removes a comet's trail sprites from the scene and disposes their materials.
+ * @param {{dots: Array<THREE.Sprite>}} comet - Comet state record to clean up.
+ * @returns {void}
+ */
 function removeComet(comet) {
   comet.dots.forEach(d => { commsGroup.remove(d); d.material.dispose(); });
 }
 
+/**
+ * Clears active comets/bursts and initializes staggered ambient comets for non-lateral links.
+ * @param {Array<Object>} links - Visible links in the active graph view.
+ * @returns {void}
+ */
 export function resetComets(links) {
   if (!commsGroup) return;
   [...comets, ...bursts].forEach(removeComet);
@@ -284,6 +363,12 @@ export function resetComets(links) {
     .map((link, i) => createComet(link, (i * 0.29) % 1, ACCENT));
 }
 
+/**
+ * Advances a comet along its link using smoothstep easing and flashes the target node upon arrival.
+ * @param {{link: Object, dots: Array<THREE.Sprite>, progress: number}} comet - Comet state record.
+ * @param {number} step - Normalized progress increment for this frame.
+ * @returns {boolean} True if the comet reached its destination during this step.
+ */
 function moveComet(comet, step) {
   const before = comet.progress;
   comet.progress += step;
@@ -308,6 +393,11 @@ function moveComet(comet, step) {
   return arrived;
 }
 
+/**
+ * Advances all ambient comets and one-shot synaptic bursts for the current frame.
+ * @param {number} delta - Frame delta time in seconds.
+ * @returns {void}
+ */
 export function animateComets(delta) {
   const step = delta / TRAVEL_TIME;
   comets.forEach(c => {
@@ -322,6 +412,12 @@ export function animateComets(delta) {
   });
 }
 
+/**
+ * Emits a triple-pulse synaptic burst along every link connected to the selected node.
+ * @param {Object} graph3D - Active ForceGraph3D instance.
+ * @param {string} nodeId - Selected source node ID.
+ * @returns {void}
+ */
 export function fireSynapticBurst(graph3D, nodeId) {
   if (!commsGroup || !graph3D) return;
   graph3D.graphData().links
@@ -335,6 +431,13 @@ export function fireSynapticBurst(graph3D, nodeId) {
 // ---- Orbits: Unified constellation around active center ----
 const ORBIT_SPEED = 0.16;
 
+/**
+ * Keeps the central anchor fixed at the origin and smoothly orbits surrounding nodes
+ * in concentric primary and outer Decision rings.
+ * @param {Object} graph3D - Active ForceGraph3D instance.
+ * @param {number} delta - Frame delta time in seconds.
+ * @returns {void}
+ */
 export function animateOrbits(graph3D, delta) {
   const nodes = graph3D.graphData().nodes;
   const primaryNodes = nodes.filter(n => n.id !== CORE_NODE.id && n.id !== ACTIVE_PARENT_ID && n.group !== 'Decision');
@@ -377,6 +480,10 @@ export function animateOrbits(graph3D, delta) {
 // ---- Spatial Dome & Halo ----
 const HALO_RADIUS = 128;
 
+/**
+ * Creates a radial canvas texture for the outer glowing rim of the HUD halo.
+ * @returns {THREE.CanvasTexture} Procedural rim glow texture.
+ */
 function createRimTexture() {
   const size = 512;
   const canvas = document.createElement('canvas');
@@ -394,6 +501,10 @@ function createRimTexture() {
   return new THREE.CanvasTexture(canvas);
 }
 
+/**
+ * Constructs the multi-ring HUD halo group (rim glow, thick/thin arcs, dashed ring, and nodes).
+ * @returns {THREE.Group} Halo group with animated sub-layers stored in `userData`.
+ */
 function buildHalo() {
   const halo = new THREE.Group();
   const flat = opacity => new THREE.MeshBasicMaterial({
@@ -444,6 +555,14 @@ function buildHalo() {
   return halo;
 }
 
+/**
+ * Billboards the halo toward the active camera and rotates its constituent rings with the heartbeat.
+ * @param {THREE.Group} halo - Halo group returned by `buildHalo`.
+ * @param {THREE.Camera} camera - Active Three.js camera.
+ * @param {number} time - Elapsed clock time in seconds.
+ * @param {number} beat - Current heartbeat amplitude in `[0, 1]`.
+ * @returns {void}
+ */
 export function animateHalo(halo, camera, time, beat) {
   halo.quaternion.copy(camera.quaternion);
   halo.scale.setScalar(1 + beat * 0.025);
@@ -455,6 +574,12 @@ export function animateHalo(halo, camera, time, beat) {
   dots.rotation.z = -time * 0.18;
 }
 
+/**
+ * Builds the 3D spatial environment backdrop (starfield, icosahedral wireframe dome,
+ * tilted orbital rings, and HUD halo) and adds it to the scene.
+ * @param {THREE.Scene} scene - ForceGraph3D Three.js scene.
+ * @returns {THREE.Group} Spatial backdrop group with animated references in `userData`.
+ */
 export function buildSpatialEnvironment(scene) {
   const spatialBackdrop = new THREE.Group();
 

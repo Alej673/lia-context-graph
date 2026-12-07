@@ -144,10 +144,40 @@ export function buildLevel0Constellation(data, repoFilesMap) {
     };
   });
 
-  const subsystems = ECOSYSTEM_SUBSYSTEMS.map(sub => ({
-    ...sub,
-    enterable: Boolean(sub.virtualChildren && sub.virtualChildren.length > 0)
-  }));
+  const rawNodes = data.nodes || [];
+  const rawLinks = data.links || [];
+  const persistedSubsystems = rawNodes.filter(n => n.group === 'Subsystem');
+  const hasPersistedSubsystems = persistedSubsystems.length > 0;
+  const nodeById = new Map(rawNodes.map(n => [n.id, n]));
+  const fallbackById = new Map(ECOSYSTEM_SUBSYSTEMS.map(s => [s.id, s]));
+
+  const subsystems = hasPersistedSubsystems
+    ? persistedSubsystems.map(sub => {
+        const seenChildIds = new Set();
+        const realChildren = [];
+        rawLinks.forEach(l => {
+          if (l.type !== 'CONTAINS' || getLinkEndpointId(l.source) !== sub.id) return;
+          const targetId = getLinkEndpointId(l.target);
+          if (seenChildIds.has(targetId)) return;
+          seenChildIds.add(targetId);
+          const childNode = nodeById.get(targetId);
+          if (childNode) realChildren.push(stripLayoutProps(childNode));
+        });
+        const fallbackChildren = fallbackById.get(sub.id)?.virtualChildren || [];
+        const resolvedChildren = realChildren.length > 0 ? realChildren : fallbackChildren;
+        return {
+          ...stripLayoutProps(sub),
+          meta: sub.meta || '',
+          description_en: sub.description_en || sub.meta || sub.label,
+          description_es: sub.description_es || sub.meta || sub.label,
+          virtualChildren: resolvedChildren,
+          enterable: sub.enterable !== false && resolvedChildren.length > 0
+        };
+      })
+    : ECOSYSTEM_SUBSYSTEMS.map(sub => ({
+        ...sub,
+        enterable: Boolean(sub.virtualChildren && sub.virtualChildren.length > 0)
+      }));
 
   const nodes = [CORE_NODE, ...repos, ...subsystems];
 
@@ -155,14 +185,32 @@ export function buildLevel0Constellation(data, repoFilesMap) {
   [...repos, ...subsystems].forEach(node => {
     links.push({ source: CORE_NODE.id, target: node.id, type: 'ORCHESTRATES' });
   });
-  if (repos.some(r => r.id === 'Repository:L-IA')) {
-    links.push({ source: 'Subsystem:Hybrid-Router', target: 'Repository:L-IA', type: 'ROUTES' });
-    links.push({ source: 'Subsystem:Go-Sensors', target: 'Repository:L-IA', type: 'MONITORS' });
-    links.push({ source: 'Subsystem:RAG-Memory', target: 'Repository:L-IA', type: 'RECALLS' });
-  }
-  if (repos.some(r => r.id === 'Repository:lia-context-graph')) {
-    links.push({ source: 'Subsystem:RAG-Memory', target: 'Repository:lia-context-graph', type: 'COMPLEMENTS' });
-    links.push({ source: 'Subsystem:Go-Sensors', target: 'Repository:lia-context-graph', type: 'FEEDS_DIFFS' });
+
+  if (hasPersistedSubsystems) {
+    const subsystemIds = new Set(subsystems.map(s => s.id));
+    const repoIds = new Set(repos.map(r => r.id));
+    const allowedRels = new Set(['RECALLS', 'STORES', 'COMPLEMENTS']);
+    const seenLinks = new Set();
+    rawLinks.forEach(l => {
+      if (!allowedRels.has(l.type)) return;
+      const src = getLinkEndpointId(l.source);
+      const tgt = getLinkEndpointId(l.target);
+      if (!subsystemIds.has(src) || !repoIds.has(tgt)) return;
+      const key = `${src}->${tgt}:${l.type}`;
+      if (seenLinks.has(key)) return;
+      seenLinks.add(key);
+      links.push({ source: src, target: tgt, type: l.type });
+    });
+  } else {
+    if (repos.some(r => r.id === 'Repository:L-IA')) {
+      links.push({ source: 'Subsystem:Hybrid-Router', target: 'Repository:L-IA', type: 'ROUTES' });
+      links.push({ source: 'Subsystem:Go-Sensors', target: 'Repository:L-IA', type: 'MONITORS' });
+      links.push({ source: 'Subsystem:RAG-Memory', target: 'Repository:L-IA', type: 'RECALLS' });
+    }
+    if (repos.some(r => r.id === 'Repository:lia-context-graph')) {
+      links.push({ source: 'Subsystem:RAG-Memory', target: 'Repository:lia-context-graph', type: 'COMPLEMENTS' });
+      links.push({ source: 'Subsystem:Go-Sensors', target: 'Repository:lia-context-graph', type: 'FEEDS_DIFFS' });
+    }
   }
   return { nodes, links };
 }
@@ -189,27 +237,63 @@ export function buildLevel0View(level0Nodes, level0Links, lang) {
 }
 
 /**
- * Builds a drill-down view for a virtual L-IA ecosystem subsystem and its virtual child nodes.
+ * Normalizes a subsystem child node (persisted or virtual fallback) for Level 1 rendering.
+ * @param {Object} child - Raw child node object.
+ * @returns {Object} Normalized non-enterable child node with localized descriptions.
+ */
+function normalizeSubsystemChild(child) {
+  const cleanChild = stripLayoutProps(child);
+  const normalized = {
+    ...cleanChild,
+    enterable: false,
+    meta: cleanChild.meta || '',
+    description_en: cleanChild.description_en || cleanChild.desc_en || cleanChild.meta || cleanChild.label,
+    description_es: cleanChild.description_es || cleanChild.desc_es || cleanChild.meta || cleanChild.label
+  };
+  if (normalized.group === 'Decision') {
+    normalized.status = normalized.status || 'active';
+  }
+  return normalized;
+}
+
+/**
+ * Builds a drill-down view for a persisted or virtual L-IA ecosystem subsystem and its child nodes.
  * @param {{node: Object, label: string}} frame - Navigation frame representing the subsystem.
  * @param {number} level - Current navigation depth.
  * @param {string} activeRepoName - Active repository context name for prompt synchronization.
+ * @param {{nodes?: Array<Object>, links?: Array<Object>}} [rawGraphData] - Full exported graph payload.
  * @returns {{level: number, title: string, repoName: string, nodes: Array<Object>, links: Array<Object>}} Subsystem scope view.
  */
-function buildSubsystemView(frame, level, activeRepoName) {
+function buildSubsystemView(frame, level, activeRepoName, rawGraphData) {
   const cleanParent = stripLayoutProps(frame.node);
   const centerNode = { ...cleanParent, id: ACTIVE_PARENT_ID, group: 'Core', label: frame.label, enterable: false };
   const children = [];
   const links = [];
 
-  (frame.node.virtualChildren || []).forEach(vc => {
-    children.push({
-      ...vc,
-      enterable: false,
-      description_en: vc.desc_en,
-      description_es: vc.desc_es
-    });
-    links.push({ source: centerNode.id, target: vc.id, type: 'CONTAINS' });
+  const rawNodes = rawGraphData?.nodes || [];
+  const rawLinks = rawGraphData?.links || [];
+  const nodeById = new Map(rawNodes.map(n => [n.id, n]));
+  const seenChildIds = new Set();
+
+  rawLinks.forEach(l => {
+    if (l.type !== 'CONTAINS' || getLinkEndpointId(l.source) !== frame.node.id) return;
+    const targetId = getLinkEndpointId(l.target);
+    if (seenChildIds.has(targetId)) return;
+    seenChildIds.add(targetId);
+    const child = nodeById.get(targetId);
+    if (!child) return;
+    const normalized = normalizeSubsystemChild(child);
+    children.push(normalized);
+    links.push({ source: centerNode.id, target: normalized.id, type: 'CONTAINS' });
   });
+
+  if (children.length === 0) {
+    (frame.node.virtualChildren || []).forEach(vc => {
+      const normalized = normalizeSubsystemChild(vc);
+      children.push(normalized);
+      links.push({ source: centerNode.id, target: normalized.id, type: 'CONTAINS' });
+    });
+  }
 
   return {
     level,
@@ -229,7 +313,7 @@ function buildSubsystemView(frame, level, activeRepoName) {
  */
 export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, level, activeRepoName }) {
   if (frame.type === 'subsystem') {
-    return buildSubsystemView(frame, level, activeRepoName);
+    return buildSubsystemView(frame, level, activeRepoName, rawGraphData);
   }
 
   const prefix = frame.prefix || '';

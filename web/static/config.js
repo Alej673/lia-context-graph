@@ -9,18 +9,20 @@ export const GROUP_COLORS = {
   Repository: '#e2e8f0',  // Git Repositories (pearl white)
   Subsystem: '#a855f7',   // Cognitive Subsystems (violet)
   Folder: '#f59e0b',      // Container Folders (amber/gold)
+  Artifact: '#4ade80',    // Subsystem Memory / Telemetry Artifacts (neon green)
   File: '#10b981',        // Leaf Source Files (emerald)
   Decision: '#fb7185'     // Architectural Decisions / Guardrails (rose)
 };
 
 export const ACCENT = '#22d3ee';
 export const ACCENT_RGB = '34, 211, 238';
-export const GROUP_ORDER = ['Core', 'Repository', 'Subsystem', 'Folder', 'File', 'Decision'];
+export const GROUP_ORDER = ['Core', 'Repository', 'Subsystem', 'Folder', 'Artifact', 'File', 'Decision'];
 export const GROUP_BADGE_CLASS = {
   Core: 'badge-core',
   Repository: 'badge-repo',
   Subsystem: 'badge-subsystem',
   Folder: 'badge-folder',
+  Artifact: 'badge-artifact',
   File: 'badge-file',
   Decision: 'badge-decision'
 };
@@ -117,6 +119,7 @@ export const I18N = {
     dblClickHint: 'Double-click node to enter · Double-click canvas or Esc to return',
     modulesLabel: 'Subfolders',
     filesLabel: 'Tracked Files',
+    artifactCountLabel: 'Indexed Units / Records',
     coupledLabel: 'Coupled',
     guardrailsLabel: 'Guardrails',
     blastTitle: '2-Hop Blast Radius',
@@ -132,6 +135,7 @@ export const I18N = {
       Repository: 'Repository',
       Subsystem: 'Subsystem',
       Folder: 'Folder',
+      Artifact: 'Artifact',
       File: 'File',
       Decision: 'Decision'
     }
@@ -153,6 +157,7 @@ export const I18N = {
     dblClickHint: 'Doble clic en el nodo para entrar · Doble clic al fondo o Esc para volver',
     modulesLabel: 'Subcarpetas',
     filesLabel: 'Archivos Rastreados',
+    artifactCountLabel: 'Unidades / Registros Indexados',
     coupledLabel: 'Acoplados',
     guardrailsLabel: 'Guardrails',
     blastTitle: 'Radio de Impacto (2 saltos)',
@@ -168,6 +173,7 @@ export const I18N = {
       Repository: 'Repositorio',
       Subsystem: 'Subsistema',
       Folder: 'Carpeta',
+      Artifact: 'Artefacto',
       File: 'Archivo',
       Decision: 'Decisión'
     }

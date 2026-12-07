@@ -73,7 +73,7 @@ function getNodeSurfaceRadius(node) {
   const anim = node && typeof node === 'object' ? animatedNodes.get(node.id) : null;
   if (anim) return anim.radius * 1.15;
   const grp = node && typeof node === 'object' ? node.group : null;
-  const base = grp === 'Core' ? 7.5 : (grp === 'Repository' ? 5.2 : 4.2);
+  const base = grp === 'Core' ? 7.5 : (grp === 'Repository' ? 5.2 : (grp === 'Artifact' ? 3.5 : 4.2));
   return base * 1.15;
 }
 
@@ -358,16 +358,27 @@ function morphInto(attribute, from, to, mix) {
  */
 export function createConstellationNode(node, selectedNodeId = null) {
   const isSelected = node.id === selectedNodeId;
+  const isArtifact = node.group === 'Artifact';
   const color = getNodeColor(node);
   const group = new THREE.Group();
 
-  const baseRadius = node.group === 'Core' ? 7.5 : (node.group === 'Repository' ? 5.2 : 4.2);
+  const baseRadius = node.group === 'Core'
+    ? 7.5
+    : (node.group === 'Repository' ? 5.2 : (isArtifact ? 3.5 : 4.2));
   const radius = baseRadius * (isSelected ? 1.25 : 1);
 
-  const wireGeo = new THREE.BufferGeometry();
-  wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(EDGE_COUNT * 6), 3));
-  const coreGeo = new THREE.BufferGeometry();
-  coreGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SHAPES[0].core.length), 3));
+  let wireGeo;
+  let coreGeo;
+  if (isArtifact) {
+    coreGeo = new THREE.OctahedronGeometry(1, 0);
+    coreGeo.scale(0.82, 1.35, 0.82);
+    wireGeo = new THREE.EdgesGeometry(coreGeo);
+  } else {
+    wireGeo = new THREE.BufferGeometry();
+    wireGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(EDGE_COUNT * 6), 3));
+    coreGeo = new THREE.BufferGeometry();
+    coreGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SHAPES[0].core.length), 3));
+  }
 
   const wireMat = new THREE.LineBasicMaterial({ color, transparent: true, depthFunc: THREE.LessDepth });
   const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false });
@@ -390,7 +401,7 @@ export function createConstellationNode(node, selectedNodeId = null) {
   group.add(sprite);
 
   let miniOrbit = null;
-  if (node.enterable || node.group === 'Repository' || node.group === 'Subsystem' || node.group === 'Folder') {
+  if (!isArtifact && (node.enterable || node.group === 'Repository' || node.group === 'Subsystem' || node.group === 'Folder')) {
     miniOrbit = new THREE.Group();
     const ringGeo = new THREE.RingGeometry(baseRadius * 1.45, baseRadius * 1.55, 48);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -425,6 +436,9 @@ export function createConstellationNode(node, selectedNodeId = null) {
     radius,
     baseHalo: radius * (node.group === 'Core' ? 4.8 : 3.8),
     isSelected,
+    isHovered: false,
+    hoverScale: 1,
+    isCrystal: isArtifact,
     seed,
     flash: 0,
     miniOrbit,
@@ -450,7 +464,28 @@ export function updateNodeSelectionVisuals(selectedNodeId) {
 }
 
 /**
- * Advances a single node's shape morph, heartbeat pulse, glow opacity, and mini-orbit rotation.
+ * Marks the currently hovered node so its mesh scales smoothly and its simulation velocity stays zeroed.
+ * @param {string|null} hoveredNodeId - Currently hovered node ID, or `null` when pointer exits.
+ * @returns {void}
+ */
+export function updateNodeHoverVisuals(hoveredNodeId) {
+  animatedNodes.forEach((item, id) => {
+    item.isHovered = id === hoveredNodeId;
+    if (item.node) {
+      item.node.vx = 0;
+      item.node.vy = 0;
+      item.node.vz = 0;
+      if (item.node.x !== undefined) {
+        item.node.fx = item.node.x;
+        item.node.fy = item.node.y;
+        item.node.fz = item.node.z;
+      }
+    }
+  });
+}
+
+/**
+ * Advances a single node's shape morph (or crystal rotation), hover scaling, heartbeat pulse, glow opacity, and mini-orbit rotation.
  * @param {Object} item - Registered animation state from `animatedNodes`.
  * @param {number} time - Elapsed clock time in seconds.
  * @param {number} delta - Frame delta time in seconds.
@@ -460,25 +495,36 @@ export function animateNode(item, time, delta) {
   const dist = Math.hypot(item.node.x || 0, item.node.y || 0, item.node.z || 0);
   const beat = heartbeat(time - dist * 0.006);
   item.flash = Math.max(0, item.flash - delta * 1.8);
+  const targetHoverScale = item.isHovered ? 1.18 : 1.0;
+  item.hoverScale += (targetHoverScale - item.hoverScale) * Math.min(1, delta * 12);
 
-  const local = time + (item.seed % 17) * 0.37;
-  const cycle = Math.floor(local / SHAPE_HOLD);
-  const into = local - cycle * SHAPE_HOLD;
-  let mix = Math.max(0, (into - (SHAPE_HOLD - SHAPE_MORPH)) / SHAPE_MORPH);
-  mix = mix * mix * mix * (mix * (mix * 6 - 15) + 10);
+  if (item.isCrystal) {
+    item.body.rotation.set(0.18, time * 0.45 + item.seed, 0.08);
+  } else {
+    const local = time + (item.seed % 17) * 0.37;
+    const cycle = Math.floor(local / SHAPE_HOLD);
+    const into = local - cycle * SHAPE_HOLD;
+    let mix = Math.max(0, (into - (SHAPE_HOLD - SHAPE_MORPH)) / SHAPE_MORPH);
+    mix = mix * mix * mix * (mix * (mix * 6 - 15) + 10);
 
-  const from = SHAPES[(item.firstShape + cycle) % SHAPES.length];
-  const to = SHAPES[(item.firstShape + cycle + 1) % SHAPES.length];
-  morphInto(item.wireGeo.attributes.position, from.edges, to.edges, mix);
-  morphInto(item.coreGeo.attributes.position, from.core, to.core, mix);
+    const from = SHAPES[(item.firstShape + cycle) % SHAPES.length];
+    const to = SHAPES[(item.firstShape + cycle + 1) % SHAPES.length];
+    morphInto(item.wireGeo.attributes.position, from.edges, to.edges, mix);
+    morphInto(item.coreGeo.attributes.position, from.core, to.core, mix);
+    item.body.rotation.set(time * 0.12, time * 0.24 + item.seed, 0);
+  }
 
-  item.body.scale.setScalar(item.radius * (1 + beat * 0.14 + item.flash * 0.18));
-  item.body.rotation.set(time * 0.12, time * 0.24 + item.seed, 0);
-  item.wireMat.opacity = (item.isSelected || item.node.group === 'Core') ? 0.95 : Math.min(1, 0.55 + beat * 0.3 + item.flash * 0.4);
-  item.coreMat.opacity = (item.isSelected ? 0.25 : 0.08 + beat * 0.08) + item.flash * 0.18;
+  item.body.scale.setScalar(item.radius * item.hoverScale * (1 + beat * 0.14 + item.flash * 0.18));
+  item.wireMat.opacity = (item.isSelected || item.isHovered || item.node.group === 'Core')
+    ? 0.95
+    : Math.min(1, 0.55 + beat * 0.3 + item.flash * 0.4);
+  item.coreMat.opacity = (item.isSelected ? 0.25 : (item.isHovered ? 0.18 : 0.08 + beat * 0.08)) + item.flash * 0.18;
 
-  item.spriteMat.opacity = Math.min(0.85, (item.node.group === 'Core' ? 0.36 : (item.isSelected ? 0.36 : 0.14)) + beat * 0.22 + item.flash * 0.30);
-  const halo = item.baseHalo * (0.92 + beat * 0.22 + item.flash * 0.35);
+  item.spriteMat.opacity = Math.min(
+    0.85,
+    (item.node.group === 'Core' ? 0.36 : (item.isSelected || item.isHovered ? 0.36 : 0.14)) + beat * 0.22 + item.flash * 0.30
+  );
+  const halo = item.baseHalo * item.hoverScale * (0.92 + beat * 0.22 + item.flash * 0.35);
   item.sprite.scale.set(halo, halo, 1);
 
   if (item.miniOrbit) item.miniOrbit.rotation.y = time * 0.9 + item.seed;
@@ -623,52 +669,83 @@ export function fireSynapticBurst(graph3D, nodeId) {
     });
 }
 
-// ---- Orbits: Unified constellation around active center ----
+// ---- Orbits: Unified 3D spherical constellation around active center ----
 const ORBIT_SPEED = 0.16;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 /**
  * Keeps the central anchor fixed at the origin and smoothly orbits surrounding nodes
- * in concentric primary and outer Decision rings.
+ * across multi-plane 3D Fibonacci spherical shells, smoothly pausing only angular motion on hover.
  * @param {Object} graph3D - Active ForceGraph3D instance.
  * @param {number} delta - Frame delta time in seconds.
+ * @param {string|null} [hoveredNodeId=null] - Optional hovered node ID to pause smoothly in place.
  * @returns {void}
  */
-export function animateOrbits(graph3D, delta) {
+export function animateOrbits(graph3D, delta, hoveredNodeId = null) {
   const nodes = graph3D.graphData().nodes;
   const primaryNodes = nodes.filter(n => n.id !== CORE_NODE.id && n.id !== ACTIVE_PARENT_ID && n.group !== 'Decision');
   const decisionNodes = nodes.filter(n => n.group === 'Decision');
 
   nodes.forEach(n => {
-    if (n.x === undefined) return;
     if (n.id === CORE_NODE.id || n.id === ACTIVE_PARENT_ID) {
+      n.x = 0;
+      n.y = 0;
+      n.z = 0;
       n.fx = 0;
       n.fy = 0;
       n.fz = 0;
+      n.vx = 0;
+      n.vy = 0;
+      n.vz = 0;
       return;
     }
     if (!n.orbit) {
-      const seed = [...String(n.id)].reduce((acc, c) => acc + c.charCodeAt(0), 0);
       const isOuterDecision = n.group === 'Decision' && primaryNodes.length > 0;
       const ringList = isOuterDecision ? decisionNodes : primaryNodes;
       const ringIdx = Math.max(0, ringList.indexOf(n));
-      const angle0 = (ringIdx / Math.max(1, ringList.length)) * Math.PI * 2 + (isOuterDecision ? Math.PI / 6 : 0);
-      const radius = isOuterDecision ? 78 : 56;
+      const count = Math.max(1, ringList.length);
+      const radius = isOuterDecision ? 80 : 58;
+      const yNorm = (1 - 2 * ((ringIdx + 0.5) / count)) * 0.80;
+      const rHoriz = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
+      const theta = ringIdx * GOLDEN_ANGLE + (isOuterDecision ? Math.PI / 5 : 0);
       const offset = new THREE.Vector3(
-        Math.cos(angle0) * radius,
-        Math.sin(seed) * (isOuterDecision ? 22 : 18),
-        Math.sin(angle0) * radius
+        Math.cos(theta) * rHoriz * radius,
+        yNorm * radius,
+        Math.sin(theta) * rHoriz * radius
       );
+      const inclination = ((((ringIdx * 0.61803398875) % 1) * 2) - 1) * 0.55;
+      const asc = theta + Math.PI * 0.5;
+      const axis = new THREE.Vector3(
+        Math.sin(inclination) * Math.cos(asc),
+        Math.cos(inclination),
+        Math.sin(inclination) * Math.sin(asc)
+      ).normalize();
+      const baseSpeed = isOuterDecision ? ORBIT_SPEED * 0.75 : ORBIT_SPEED;
       n.orbit = {
         offset,
-        axis: new THREE.Vector3(Math.sin(seed) * 0.25, 1, Math.cos(seed) * 0.25).normalize(),
-        speed: isOuterDecision ? ORBIT_SPEED * 0.75 : ORBIT_SPEED
+        axis,
+        angle: 0,
+        baseSpeed,
+        currentSpeed: baseSpeed
       };
     }
-    n.orbit.angle = (n.orbit.angle || 0) + n.orbit.speed * delta;
+
+    const targetSpeed = n.id === hoveredNodeId ? 0 : n.orbit.baseSpeed;
+    n.orbit.currentSpeed += (targetSpeed - n.orbit.currentSpeed) * Math.min(1, delta * 12);
+    if (n.id === hoveredNodeId && n.orbit.currentSpeed < 1e-4) {
+      n.orbit.currentSpeed = 0;
+    }
+    n.orbit.angle += n.orbit.currentSpeed * delta;
     const p = n.orbit.offset.clone().applyAxisAngle(n.orbit.axis, n.orbit.angle);
+    n.x = p.x;
+    n.y = p.y;
+    n.z = p.z;
     n.fx = p.x;
     n.fy = p.y;
     n.fz = p.z;
+    n.vx = 0;
+    n.vy = 0;
+    n.vz = 0;
   });
 }
 

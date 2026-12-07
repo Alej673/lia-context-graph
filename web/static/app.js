@@ -27,7 +27,6 @@ import {
 import {
   OVERVIEW_DISTANCE,
   SPIN_SPEED,
-  SETTLE_SECONDS,
   LINK_MATERIALS,
   animatedNodes,
   heartbeat,
@@ -35,6 +34,7 @@ import {
   createCurvedLinkMesh,
   updateCurvedLinkMesh,
   updateNodeSelectionVisuals,
+  updateNodeHoverVisuals,
   animateNode,
   initCommsGroup,
   resetComets,
@@ -54,7 +54,8 @@ let level0Links = [];
 let graph3D = null;
 let graphObject = null;
 let spatialBackdrop = null;
-let isHovering = false;
+let hoveredNodeId = null;
+let currentSpinSpeed = SPIN_SPEED;
 
 // Recursive navigation stack: [] => Level 0, [frame1, frame2, ...] => Level N
 let navStack = [];
@@ -481,6 +482,9 @@ async function inspectNode(node) {
     metricsHtml = node.subfolderCount > 0
       ? `<br/><strong>${t.modulesLabel}:</strong> ${node.subfolderCount} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount}`
       : `<br/><strong>${t.filesLabel}:</strong> ${node.fileCount}`;
+  } else if (node.group === 'Artifact') {
+    const count = typeof node.itemCount === 'number' ? node.itemCount : 0;
+    metricsHtml = `<br/><strong>${escapeHtml(t.artifactCountLabel)}:</strong> ${count}`;
   } else if (node.group === 'Decision') {
     const isSuperseded = node.status === 'superseded';
     const statusClass = isSuperseded ? 'decision-status-superseded' : 'decision-status-active';
@@ -644,6 +648,8 @@ function renderActiveLevelGraph() {
   }
 
   animatedNodes.clear();
+  hoveredNodeId = null;
+  updateNodeHoverVisuals(null);
   graph3D.graphData({ nodes: visibleNodes, links: visibleLinks });
   resetComets(visibleLinks);
   syncFileSelector(visibleNodes);
@@ -675,7 +681,8 @@ function activateCurrentView() {
   currentLevelLinks = view.links;
   activeRepoName = view.repoName || 'lia-context-graph';
   selectedNodeId = null;
-  isHovering = false;
+  hoveredNodeId = null;
+  updateNodeHoverVisuals(null);
 
   // Enable all groups present in the newly entered level
   activeGroups.clear();
@@ -847,7 +854,18 @@ async function initGraph() {
       }
       inspectNode(node);
     })
-    .onNodeHover(node => { isHovering = Boolean(node); })
+    .onNodeHover(node => {
+      hoveredNodeId = node ? node.id : null;
+      updateNodeHoverVisuals(hoveredNodeId);
+      if (node && node.x !== undefined) {
+        node.fx = node.x;
+        node.fy = node.y;
+        node.fz = node.z;
+        node.vx = 0;
+        node.vy = 0;
+        node.vz = 0;
+      }
+    })
     .onBackgroundClick(() => {
       const now = performance.now();
       if ((now - lastBgClickTime) <= DOUBLE_CLICK_MS) {
@@ -913,11 +931,13 @@ async function initGraph() {
     bloomLevel += ((selectedNodeId === null ? 1 : 0.25) - bloomLevel) * Math.min(1, delta * 4);
     bloomPass.strength = (0.22 + beat * 0.20) * bloomLevel;
 
-    if (graphObject && !isHovering && selectedNodeId === null) {
-      graphObject.rotation.y += SPIN_SPEED * delta;
+    const targetSpin = (!hoveredNodeId && selectedNodeId === null) ? SPIN_SPEED : 0;
+    currentSpinSpeed += (targetSpin - currentSpinSpeed) * Math.min(1, delta * 8);
+    if (graphObject && currentSpinSpeed > 1e-4) {
+      graphObject.rotation.y += currentSpinSpeed * delta;
     }
-    if (time > SETTLE_SECONDS && !isHovering && selectedNodeId === null) {
-      animateOrbits(graph3D, delta);
+    if (selectedNodeId === null) {
+      animateOrbits(graph3D, delta, hoveredNodeId);
     }
     if (spatialBackdrop) {
       spatialBackdrop.userData.dome.rotation.y += 0.05 * delta;

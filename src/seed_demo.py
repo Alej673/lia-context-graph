@@ -1,6 +1,7 @@
 import os
 import sys
 from pathlib import Path
+from lia_memory_ingestor import collect_lia_subsystems  
 
 # Allow running both as `python src/seed_demo.py` and `python -m src.seed_demo`
 SRC_DIR = Path(__file__).resolve().parent
@@ -314,6 +315,10 @@ def main() -> None:
 
     dec_count = seed_architectural_decisions(engine)
     print(f"[OK] Recorded {dec_count} architectural decisions (including [:SUPERSEDES] history)")
+
+    lia_subsystems = collect_lia_subsystems()
+    sub_items = sum(engine.upsert_subsystem(sub, repo_name="L-IA") for sub in lia_subsystems)
+    print(f"[OK] Persisted {len(lia_subsystems)} L-IA subsystems ({sub_items} subsystem items)")
 
     graph = engine.export_full_graph()
     print(f"\n=== GRAPH SUMMARY ({db_path.name}) ===")

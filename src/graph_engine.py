@@ -352,6 +352,158 @@ class ContextGraphEngine:
 
         return "\n".join(lines)
 
+    def upsert_subsystem(
+        self,
+        subsystem: dict,
+        repo_name: str = "L-IA",
+    ) -> int:
+        """
+        Idempotently persists a :Subsystem node, links it to :Repository,
+        and attaches its child nodes (:Artifact, :Folder, or :Decision) via [:CONTAINS].
+        """
+        sub_id = subsystem["id"]
+        sub_label = subsystem.get("label", sub_id)
+        relation = subsystem.get("relation", "COMPLEMENTS")
+        if relation not in {"RECALLS", "STORES", "COMPLEMENTS"}:
+            relation = "COMPLEMENTS"
+
+        desc_en = subsystem.get("description_en", "")
+        desc_es = subsystem.get("description_es", "")
+        children = subsystem.get("children", [])
+
+        self._run(
+            """
+            MERGE (s:Subsystem {id: $id})
+            SET s.label = $label,
+                s.description_en = $desc_en,
+                s.description_es = $desc_es,
+                s.repo = $repo
+            """,
+            {
+                "id": sub_id,
+                "label": sub_label,
+                "desc_en": desc_en,
+                "desc_es": desc_es,
+                "repo": repo_name,
+            },
+        )
+
+        self._run(
+            f"""
+            MATCH (s:Subsystem {{id: $sub_id}}), (r:Repository {{name: $repo}})
+            MERGE (s)-[:{relation}]->(r)
+            """,
+            {"sub_id": sub_id, "repo": repo_name},
+        )
+
+        if not any(c.get("group", "Folder") == "Folder" for c in children):
+            self._run(
+                """
+                MATCH (s:Subsystem {id: $sub_id})-[:CONTAINS]->(old:Folder)
+                DETACH DELETE old
+                """,
+                {"sub_id": sub_id},
+            )
+
+        count = 0
+        for child in children:
+            cid = child["id"]
+            clabel = child.get("label", cid)
+            cgroup = child.get("group", "Folder")
+            cmeta = child.get("meta", "")
+            cdesc_en = child.get("description_en", cmeta)
+            cdesc_es = child.get("description_es", cmeta)
+            file_count = int(child.get("file_count", 0))
+            item_count = int(child.get("item_count", child.get("file_count", 0)))
+            status = child.get("status", "active")
+
+            if cgroup == "Decision":
+                self._run(
+                    """
+                    MERGE (d:Decision {id: $id})
+                    SET d.title = $label,
+                        d.rationale = $meta,
+                        d.description_en = $desc_en,
+                        d.description_es = $desc_es,
+                        d.status = coalesce(d.status, $status)
+                    """,
+                    {
+                        "id": cid,
+                        "label": clabel,
+                        "meta": cmeta,
+                        "desc_en": cdesc_en,
+                        "desc_es": cdesc_es,
+                        "status": status,
+                    },
+                )
+                self._run(
+                    """
+                    MATCH (s:Subsystem {id: $sub_id}), (d:Decision {id: $id})
+                    MERGE (s)-[:CONTAINS]->(d)
+                    """,
+                    {"sub_id": sub_id, "id": cid},
+                )
+            elif cgroup == "Artifact":
+                self._run(
+                    """
+                    MERGE (a:Artifact {id: $id})
+                    SET a.name = $label,
+                        a.repo = $repo,
+                        a.meta = $meta,
+                        a.description_en = $desc_en,
+                        a.description_es = $desc_es,
+                        a.item_count = $item_count
+                    """,
+                    {
+                        "id": cid,
+                        "label": clabel,
+                        "repo": repo_name,
+                        "meta": cmeta,
+                        "desc_en": cdesc_en,
+                        "desc_es": cdesc_es,
+                        "item_count": item_count,
+                    },
+                )
+                self._run(
+                    """
+                    MATCH (s:Subsystem {id: $sub_id}), (a:Artifact {id: $id})
+                    MERGE (s)-[:CONTAINS]->(a)
+                    """,
+                    {"sub_id": sub_id, "id": cid},
+                )
+            else:
+                self._run(
+                    """
+                    MERGE (f:Folder {id: $id})
+                    SET f.name = $label,
+                        f.path = $id,
+                        f.repo = $repo,
+                        f.meta = $meta,
+                        f.description_en = $desc_en,
+                        f.description_es = $desc_es,
+                        f.file_count = $file_count
+                    """,
+                    {
+                        "id": cid,
+                        "label": clabel,
+                        "repo": repo_name,
+                        "meta": cmeta,
+                        "desc_en": cdesc_en,
+                        "desc_es": cdesc_es,
+                        "file_count": file_count,
+                    },
+                )
+                self._run(
+                    """
+                    MATCH (s:Subsystem {id: $sub_id}), (f:Folder {id: $id})
+                    MERGE (s)-[:CONTAINS]->(f)
+                    """,
+                    {"sub_id": sub_id, "id": cid},
+                )
+            count += 1
+
+        return count
+
     def export_full_graph(self) -> dict:
         """Serializes nodes and edges for web visualization, preserving decision lifecycle history."""
         nodes = []
@@ -360,7 +512,41 @@ class ContextGraphEngine:
         queries = [
             ("Session", "MATCH (n:Session) RETURN n.id AS id, n.title AS label, n.goal AS meta"),
             ("Repository", "MATCH (n:Repository) RETURN n.name AS id, n.name AS label, n.branch AS meta"),
-            ("Folder", "MATCH (n:Folder) RETURN n.id AS id, n.name AS label, n.repo AS meta"),
+            (
+                "Subsystem",
+                """
+                MATCH (n:Subsystem)
+                RETURN n.id AS id,
+                       coalesce(n.label, n.id) AS label,
+                       coalesce(n.description_en, '') AS meta,
+                       coalesce(n.description_en, '') AS description_en,
+                       coalesce(n.description_es, '') AS description_es
+                """,
+            ),
+            (
+                "Folder",
+                """
+                MATCH (n:Folder)
+                RETURN n.id AS id,
+                       n.name AS label,
+                       coalesce(n.meta, n.repo) AS meta,
+                       coalesce(n.description_en, '') AS description_en,
+                       coalesce(n.description_es, '') AS description_es,
+                       coalesce(n.file_count, 0) AS file_count
+                """,
+            ),
+            (
+                "Artifact",
+                """
+                MATCH (n:Artifact)
+                RETURN n.id AS id,
+                       coalesce(n.name, n.id) AS label,
+                       coalesce(n.meta, '') AS meta,
+                       coalesce(n.description_en, '') AS description_en,
+                       coalesce(n.description_es, '') AS description_es,
+                       coalesce(n.item_count, 0) AS item_count
+                """,
+            ),
             ("Commit", "MATCH (n:Commit) RETURN n.hash AS id, n.message AS label, n.timestamp AS meta"),
             ("File", "MATCH (n:File) RETURN n.path AS id, n.path AS label, n.extension AS meta"),
             (
@@ -370,6 +556,8 @@ class ContextGraphEngine:
                 RETURN n.id AS id,
                        n.title AS label,
                        n.rationale AS meta,
+                       coalesce(n.description_en, '') AS description_en,
+                       coalesce(n.description_es, '') AS description_es,
                        coalesce(n.status, 'active') AS status,
                        coalesce(n.superseded_reason, '') AS superseded_reason,
                        coalesce(n.superseded_by, '') AS superseded_by
@@ -389,6 +577,17 @@ class ContextGraphEngine:
                         "group": group,
                         "meta": row.get("meta") or "",
                     }
+                    if row.get("description_en"):
+                        node_payload["description_en"] = row["description_en"]
+                    if row.get("description_es"):
+                        node_payload["description_es"] = row["description_es"]
+                    if group == "Subsystem":
+                        node_payload["enterable"] = True
+                    if group == "Folder" and row.get("file_count"):
+                        node_payload["fileCount"] = int(row["file_count"])
+                    if group == "Artifact":
+                        node_payload["enterable"] = False
+                        node_payload["itemCount"] = int(row.get("item_count") or 0)
                     if group == "Decision":
                         node_payload["status"] = row.get("status") or "active"
                         if row.get("superseded_reason"):
@@ -406,6 +605,10 @@ class ContextGraphEngine:
             ("File", "Folder", "MATCH (a:File)-[r:IN_FOLDER]->(b:Folder) RETURN a.path AS src, b.id AS dst, type(r) AS rel"),
             ("Folder", "Repository", "MATCH (a:Folder)-[r:BELONGS_TO]->(b:Repository) RETURN a.id AS src, b.name AS dst, type(r) AS rel"),
             ("Decision", "Decision", "MATCH (a:Decision)-[r:SUPERSEDES]->(b:Decision) RETURN a.id AS src, b.id AS dst, type(r) AS rel, coalesce(r.reason, '') AS reason"),
+            ("Subsystem", "Folder", "MATCH (a:Subsystem)-[r:CONTAINS]->(b:Folder) RETURN a.id AS src, b.id AS dst, type(r) AS rel"),
+            ("Subsystem", "Artifact", "MATCH (a:Subsystem)-[r:CONTAINS]->(b:Artifact) RETURN a.id AS src, b.id AS dst, type(r) AS rel"),
+            ("Subsystem", "Decision", "MATCH (a:Subsystem)-[r:CONTAINS]->(b:Decision) RETURN a.id AS src, b.id AS dst, type(r) AS rel"),
+            ("Subsystem", "Repository", "MATCH (a:Subsystem)-[r]->(b:Repository) RETURN a.id AS src, b.name AS dst, type(r) AS rel"),
         ]
 
         links = []

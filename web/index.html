@@ -3,11 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
   <title>L-IA Context Graph | Relate by Neo4j</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=20261207" />
 </head>
 <body>
   <main id="graph-container">
@@ -67,6 +70,10 @@
           <option value="MATCH (d:Decision)-[:APPLIES_TO]->(f:File) RETURN d.title AS decision, f.path AS file">Preset: Decisions &rarr; Files</option>
           <option value="MATCH (c:Commit)-[:MODIFIED]->(f:File) RETURN f.path AS file, count(c) AS commits ORDER BY commits DESC">Preset: File Hotspots</option>
           <option value="MATCH (s:Session)-[:RECORDED]->(c:Commit)-[:MODIFIED]->(f:File) RETURN s.title AS session, c.hash AS commit, f.path AS file">Preset: Full 3-Hop Trace</option>
+          <option value="MATCH (s:Subsystem)-[:CONTAINS]->(child) RETURN s.label AS subsystem, labels(child) AS type, count(child) AS items ORDER BY items DESC">Preset: Subsystem Telemetry &amp; Artifacts</option>
+          <option value="MATCH (n:Decision)-[r:SUPERSEDES]->(o:Decision) RETURN n.id AS active, n.title AS current_rule, o.id AS replaced, r.reason AS reason">Preset: Decision Lineage ([:SUPERSEDES])</option>
+          <option value="MATCH (target:File {path: 'api.py'})<-[:MODIFIED]-(c:Commit)-[:MODIFIED]->(coupled:File) WHERE coupled.path <> 'api.py' RETURN coupled.path AS coupled_file, count(DISTINCT c) AS shared_commits ORDER BY shared_commits DESC LIMIT 8">Preset: 2-Hop Blast Radius (api.py)</option>
+          <option value="MATCH (s:Subsystem {id: 'RAG-Memory'})-[:CONTAINS]->(a:Artifact) RETURN a.name AS document, a.item_count AS chunks, a.meta AS telemetry ORDER BY a.item_count DESC">Preset: ChromaDB RAG Indexed Artifacts</option>
         </select>
         <textarea id="cypher-input" rows="3">MATCH (d:Decision)-[:APPLIES_TO]->(f:File) RETURN d.title AS decision, f.path AS file</textarea>
         <button id="btn-run-cypher" class="btn-primary" type="button">Execute Cypher Query</button>
@@ -81,6 +88,6 @@
     </details>
   </aside>
 
-  <script type="module" src="static/app.js"></script>
+  <script type="module" src="/static/app.js?v=20261207"></script>
 </body>
 </html>

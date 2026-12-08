@@ -14,6 +14,7 @@ Motor embebido de **memoria episódica y relacional** construido sobre **Relate 
 
 ## Tabla de contenidos
 
+![HUD Espacial 3D de L-IA Context Graph](docs/hud_preview.png)
 - [Características principales](#características-principales)
 - [Arquitectura y estructura del proyecto](#arquitectura-y-estructura-del-proyecto)
 - [Modelo de datos del grafo](#modelo-de-datos-del-grafo)

@@ -12,6 +12,7 @@ An embedded **episodic and relational memory** engine built on **Relate by Neo4j
 
 ## Table of Contents
 
+![L-IA Context Graph 3D Spatial HUD](docs/hud_preview.png)
 - [Key Features](#key-features)
 - [Architecture and Project Structure](#architecture-and-project-structure)
 - [Graph Data Model](#graph-data-model)

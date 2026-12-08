@@ -46,18 +46,19 @@ lia-context-graph/
 ├── src/
 │   ├── graph_engine.py           # ContextGraphEngine (Cypher, Blast Radius, Hotspots, LLM context)
 │   ├── git_ingestor.py           # Real Git commit ingestor and source file filter
+│   ├── lia_memory_ingestor.py    # Read-only L-IA SQLite/ChromaDB & subsystem telemetry ingestor
 │   └── seed_demo.py              # Multi-repo discovery and initial decision seeding + [:SUPERSEDES]
 ├── web/
 │   ├── app.py                    # FastAPI server (port 8090) and REST / Cypher endpoints
 │   ├── index.html                # HTML structure of the 3D HUD and inspector panel
 │   └── static/
 │       ├── app.js                # Main ForceGraph3D controller, orbital camera, HUD, and API calls
-│       ├── config.js             # Role palette, L-IA virtual subsystems, and I18N dictionary (EN/ES)
+│       ├── config.js             # Role palette, fallback L-IA subsystems, and I18N dictionary (EN/ES)
 │       ├── graph_tree.js         # Pure hierarchical projection (Level 0 and recursive folder expansion)
 │       ├── space_fx.js           # Morphing polyhedral geometries, curved filaments, comets, and space dome
 │       └── style.css             # Dark HUD styles, filter badges, accordions, and decision states
 ├── tests/
-│   └── test_graph_engine.py      # Suite of 7 unit and integration tests with pytest
+│   └── test_graph_engine.py      # Suite of 9 unit and integration tests with pytest
 ├── requirements.txt              # Project Python dependencies
 ├── LICENSE                       # MIT License
 └── README.md                     # Project documentation
@@ -65,9 +66,10 @@ lia-context-graph/
 
 ### Module Responsibilities
 
-- **`src/graph_engine.py` (`ContextGraphEngine`)**: encapsulates the `relate.connect(...)` connection, thread locking (`threading.Lock`), idempotent creation of sessions, repositories, folders, commits, files, and decisions, decision evolution with `supersede_decision()`, the `get_file_impact()`, `get_file_hotspots()`, `get_blast_radius()`, and `build_prompt_context()` queries, and the full `export_full_graph()` export.
+- **`src/graph_engine.py` (`ContextGraphEngine`)**: encapsulates the `relate.connect(...)` connection, thread locking (`threading.Lock`), idempotent creation of sessions, repositories, folders, commits, files, subsystems, artifacts, and decisions (`upsert_subsystem()`), decision evolution with `supersede_decision()`, the `get_file_impact()`, `get_file_hotspots()`, `get_blast_radius()`, `build_prompt_context()`, and `build_subsystem_prompt_context()` queries, and the full `export_full_graph()` export.
 - **`src/git_ingestor.py`**: runs local `git` commands (`rev-parse`, `log`, `show --name-only`) to record real commits in the graph, filtering irrelevant paths with `is_clean_source_file()`.
-- **`src/seed_demo.py`**: discovers available local repositories, ingests their commit history, and seeds real architectural decisions along with a demonstrated case of evolution through `[:SUPERSEDES]`.
+- **`src/lia_memory_ingestor.py`**: reads L-IA's SQLite (`data/lia_memory.db`) and ChromaDB (`data/lia_chroma_db/chroma.sqlite3`) stores strictly in read-only URI mode (`?mode=ro`) to collect the 4 real L-IA subsystems (`ChromaDB Vector RAG`, `SQLite Session Store`, `Hybrid Semáforo Router`, and `Go System Sensors`).
+- **`src/seed_demo.py`**: discovers available local repositories, ingests their commit history, seeds real architectural decisions along with a demonstrated case of evolution through `[:SUPERSEDES]`, and persists the collected L-IA subsystems via `collect_lia_subsystems()`.
 - **`web/app.py`**: serves the web interface and the REST API on FastAPI at `http://127.0.0.1:8090`.
 - **`web/static/*`**: modular JavaScript frontend (ES Modules) with no build step, responsible for the 3D graph, orbits, Bézier filaments clipped to the node radius, synaptic comets, and the inspector.
 
@@ -89,6 +91,9 @@ flowchart LR
     FLD -->|BELONGS_TO| R
     D -->|APPLIES_TO| F
     D -->|SUPERSEDES| D2(["Previous Decision"])
+    SUB(["Subsystem"]) -->|RECALLS / STORES / COMPLEMENTS| R
+    SUB -->|CONTAINS| A(["Artifact"])
+    SUB -->|CONTAINS| D
 ```
 
 ### Main Nodes and Properties
@@ -97,7 +102,9 @@ flowchart LR
 | :--- | :--- | :--- |
 | `Session` | `id` | `title`, `goal`, `started_at` |
 | `Repository` | `name` | `branch` |
+| `Subsystem` | `id` | `label`, `repo`, `description_en`, `description_es` |
 | `Folder` | `id` (`repo:path`) | `name`, `path`, `repo` |
+| `Artifact` | `id` | `name`, `repo`, `meta`, `description_en`, `description_es`, `item_count` |
 | `Commit` | `hash` | `message`, `timestamp` |
 | `File` | `path` | `extension` |
 | `Decision` | `id` | `title`, `rationale`, `status` (`active` \| `superseded`), `created_at`, `superseded_by`, `superseded_reason`, `superseded_at` |
@@ -106,9 +113,10 @@ flowchart LR
 
 The repository already includes a `data/lia_graph.rl` file, ready for exploring the HUD with no extra steps:
 
-- **610 nodes**: `319` `File`, `188` `Folder`, `77` `Commit`, `13` `Decision`, `7` `Session`, and `6` `Repository`.
-- **1,129 relationships**: `495` `MODIFIED`, `324` `IN_FOLDER`, `188` `BELONGS_TO`, `77` `RECORDED`, `25` `APPLIES_TO`, `13` `MADE_DECISION`, `6` `WORKS_ON`, and `1` `SUPERSEDES`.
+- **657 nodes**: `329` `File`, `190` `Folder`, `83` `Commit`, `19` `Artifact`, `18` `Decision` (`17` active, `1` superseded), `8` `Session`, `6` `Repository`, and `4` `Subsystem`.
+- **1,621 relationships**: `524` `BELONGS_TO`, `518` `MODIFIED`, `334` `IN_FOLDER`, `83` `RECORDED`, `83` `IN_REPO`, `26` `CONTAINS`, `25` `APPLIES_TO`, `13` `MADE_DECISION`, `6` `WORKS_ON`, `4` `TOUCHED`, `2` `COMPLEMENTS`, `1` `SUPERSEDES`, `1` `RECALLS`, and `1` `STORES`.
 - **6 indexed repositories**: `lia-context-graph`, `L-IA`, `sistema-bastones`, `MyProject1`, `Landig Page Profesional`, and `Factura VF`.
+- **4 persisted L-IA subsystems**: `ChromaDB Vector RAG`, `SQLite Session Store`, `Hybrid Semáforo Router`, and `Go System Sensors (:10510)`.
 
 ---
 
@@ -212,7 +220,7 @@ http://127.0.0.1:8090
 
 The visualizer organizes the graph into a hierarchical constellation that you navigate level by level:
 
-1. **Level 0 (`L-IA Ecosystem`)**: shows the central `L-IA` node, the indexed repositories, and the ecosystem's three virtual cognitive subsystems (`ChromaDB Vector RAG`, `Hybrid Semáforo Router`, and `Go System Sensors`).
+1. **Level 0 (`L-IA Ecosystem`)**: shows the central `L-IA` node, the indexed repositories, and the ecosystem's 4 real persisted cognitive subsystems (`ChromaDB Vector RAG`, `SQLite Session Store`, `Hybrid Semáforo Router`, and `Go System Sensors`).
 2. **Level 1 (Repository or Subsystem)**: entering a repository shows its top-level folders, root files, lateral `COUPLED` links (co-occurrence by commit or decision), `Decision` nodes, and `SUPERSEDES` evolution links.
 3. **Level N (Recursive folders)**: lets you drill down through any depth of subfolders, inspecting individual files and their guardrails.
 
@@ -225,9 +233,9 @@ The visualizer organizes the graph into a hierarchical constellation that you na
 | **Double-click the background / `← Back` / `Esc`** | Goes up one level in the navigation stack; you can also jump directly using the **breadcrumbs** bar. |
 | **`Fit` button** | Reframes the camera to an overview of the current constellation. |
 | **`EN` / `ES` button** | Dynamically switches the language of the HUD, the inspector, and the generated LLM context block. |
-| **Top badges** | Filter by the node types (`Core`, `Repository`, `Subsystem`, `Folder`, `File`, `Decision`) present in the active level. |
+| **Top badges** | Filter by the node types (`Core`, `Repository`, `Subsystem`, `Folder`, `Artifact`, `File`, `Decision`) present in the active level. |
 | **Quick file selector** | Appears in the right panel when `File` nodes are visible, to jump straight to their Blast Radius and LLM context. |
-| **`LLM Prompt Context Output` accordion** | Shows the compact context generated in real time by `/api/context/{repo_name}`. |
+| **`LLM Prompt Context Output` accordion** | Shows the compact context generated in real time by `/api/context/{repo_name}` or `/api/context/subsystem/{subsystem_id}`. |
 | **`Live Cypher Explorer` accordion** | Includes 3 predefined queries and lets you run custom read-only Cypher queries against `data/lia_graph.rl`. |
 
 ---
@@ -240,6 +248,7 @@ All endpoints run at `http://127.0.0.1:8090` by default:
 | :--- | :--- | :--- |
 | `GET` | `/` | Serves the 3D HUD web interface, `web/index.html`. |
 | `GET` | `/api/graph` | Exports all graph nodes and relationships (`{ "nodes": [...], "links": [...] }`), including status and `SUPERSEDES` history. |
+| `GET` | `/api/context/subsystem/{subsystem_id}` | Optional parameters: `focus_item` and `lang` (`en` \| `es`). Returns compact subsystem `prompt_context` with connected `:Artifact` / `:Decision` nodes and real unit counts. |
 | `GET` | `/api/context/{repo_name}` | Optional parameters: `focus_file` and `lang` (`en` \| `es`). Returns `prompt_context`, `hotspots`, and `blast_radius`. |
 | `POST` | `/api/context/batch` | Accepts `{ "repo_name": "L-IA", "files": [...], "lang": "es" }`. Queries up to 4 unique files and returns the combined context (truncated to 1050 characters). |
 | `POST` | `/api/session/trace` | Records a session and links touched files (`TOUCHED` / `CONTAINS`) from an external client. Body: `{ "session_id", "title", "repo_name", "files", "decision_id", "decision_title", "decision_rationale", "supersedes_id" }`. |
@@ -346,7 +355,7 @@ On Windows (without activating the virtual environment):
 .\venv\Scripts\pytest.exe -v
 ```
 
-Covered cases (7 tests):
+Covered cases (9 tests):
 
 1. `test_merge_idempotency`: verifies that re-ingesting identical sessions, commits, and files does not duplicate nodes.
 2. `test_disk_persistence_across_reconnections`: validates on-disk persistence of `.rl` files after closing and reopening the connection.
@@ -355,6 +364,8 @@ Covered cases (7 tests):
 5. `test_build_prompt_context_compact_and_bilingual`: ensures the bilingual (`en` / `es`) format and the compact word budget for local LLMs.
 6. `test_git_ingestor_filters_noise_files`: confirms ingestion of real Git repositories while ignoring `.pyc` and `__pycache__`.
 7. `test_supersede_decision_lifecycle`: validates that superseded decisions are excluded from the Blast Radius and LLM context while remaining auditable through `[:SUPERSEDES]` in `export_full_graph()`.
+8. `test_repository_isolation_for_shared_filenames`: verifies that `get_blast_radius()`, `get_file_hotspots()`, and `build_prompt_context()` strictly scope results to the active repository without leaking coupled files or decisions across shared filenames (`README.md`, `index.html`).
+9. `test_build_subsystem_prompt_context_bilingual`: verifies compact bilingual (`en` / `es`) context generation for `:Subsystem` nodes, including connected `:Artifact`/`:Decision` items, unit counts, and optional `focus_item` focus.
 
 ---
 

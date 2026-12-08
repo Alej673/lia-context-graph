@@ -133,7 +133,7 @@ El repositorio ya incluye un archivo `data/lia_graph.rl`, listo para explorar el
 - `fastapi>=0.115.0` — Servidor de la API REST y entrega de archivos estáticos.
 - `uvicorn>=0.30.0` — Servidor ASGI para ejecutar FastAPI.
 - `pytest>=8.0.0` — Ejecución de pruebas automatizadas.
-- `relate-db>=1.5.0` — Motor de grafos embebido Relate by Neo4j (se instala por separado desde la rueda `.whl` oficial del hackathon mediante `pip install /path/to/relate_db-*.whl`, ya que no siempre está disponible en PyPI público).
+- `relate-db>=0.1.0` — Motor de grafos embebido Relate by Neo4j (se instala directamente desde PyPI al ejecutar `pip install -r requirements.txt`).
 
 ---
 
@@ -142,7 +142,8 @@ El repositorio ya incluye un archivo `data/lia_graph.rl`, listo para explorar el
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/Alej673/lia-context-graph.git && cd lia-context-graph
+git clone https://github.com/Alej673/lia-context-graph.git
+cd lia-context-graph
 ```
 
 > [!NOTE]
@@ -157,6 +158,13 @@ python -m venv venv
 .\venv\Scripts\Activate.ps1
 ```
 
+> [!TIP]
+> En Windows PowerShell, si `Activate.ps1` es bloqueado por `ExecutionPolicy` (`PSSecurityException`), puedes habilitarlo para tu usuario con:
+> ```powershell
+> Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+> ```
+> Como alternativa, puedes omitir la activación y ejecutar directamente los binarios desde `.\venv\Scripts\` (por ejemplo, `.\venv\Scripts\pip.exe` y `.\venv\Scripts\pytest.exe`).
+
 **En Linux / macOS:**
 
 ```bash
@@ -164,24 +172,16 @@ python3 -m venv venv
 source venv/bin/activate
 ```
 
-### 3. Instalar dependencias
-
-Instala primero las dependencias estándar desde PyPI y luego instala `relate-db` desde la rueda `.whl` oficial provista en el portal del hackathon de Relate by Neo4j:
+### 3. Instalar dependencias y ejecutar la suite de validación
 
 ```bash
 pip install -r requirements.txt
-pip install /path/to/relate_db-*.whl
-```
-
-### 4. Ejecutar la suite de validación
-
-```bash
 pytest -v
 ```
 
-Esto ejecuta los **9 tests automatizados** sobre bases de datos temporales aisladas de Relate.
+Esto instala todas las dependencias (incluido `relate-db` desde PyPI) y ejecuta los **9 tests automatizados** sobre bases de datos temporales aisladas de Relate.
 
-### 5. Iniciar el servidor web y abrir el HUD 3D
+### 4. Iniciar el servidor web y abrir el HUD 3D
 
 ```bash
 python web/app.py

@@ -1,6 +1,4 @@
-# Install Relate by Neo4j from the official hackathon wheel (not always available on public PyPI):
-# pip install /path/to/relate_db-*.whl
-# relate-db>=1.5.0
 fastapi>=0.115.0
 uvicorn>=0.30.0
 pytest>=8.0.0
+relate-db>=0.1.0

@@ -130,10 +130,10 @@ El repositorio ya incluye un archivo `data/lia_graph.rl`, listo para explorar el
 
 ### Dependencias Python (`requirements.txt`)
 
-- `relate-db>=1.5.0` — Motor de grafos embebido Relate by Neo4j.
 - `fastapi>=0.115.0` — Servidor de la API REST y entrega de archivos estáticos.
-- `uvicorn>=0.32.0` — Servidor ASGI para ejecutar FastAPI.
+- `uvicorn>=0.30.0` — Servidor ASGI para ejecutar FastAPI.
 - `pytest>=8.0.0` — Ejecución de pruebas automatizadas.
+- `relate-db>=1.5.0` — Motor de grafos embebido Relate by Neo4j (se instala por separado desde la rueda `.whl` oficial del hackathon mediante `pip install /path/to/relate_db-*.whl`, ya que no siempre está disponible en PyPI público).
 
 ---
 
@@ -142,9 +142,11 @@ El repositorio ya incluye un archivo `data/lia_graph.rl`, listo para explorar el
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/Alej673/lia-context-graph.git
-cd lia-context-graph
+git clone https://github.com/Alej673/lia-context-graph.git && cd lia-context-graph
 ```
+
+> [!NOTE]
+> El repositorio ya incluye el grafo pre-poblado `data/lia_graph.rl`, listo para usarse directamente sin necesidad de ejecutar `src/seed_demo.py`.
 
 ### 2. Crear y activar un entorno virtual
 
@@ -164,14 +166,43 @@ source venv/bin/activate
 
 ### 3. Instalar dependencias
 
+Instala primero las dependencias estándar desde PyPI y luego instala `relate-db` desde la rueda `.whl` oficial provista en el portal del hackathon de Relate by Neo4j:
+
 ```bash
 pip install -r requirements.txt
+pip install /path/to/relate_db-*.whl
 ```
 
-### 4. (Opcional) Poblar o actualizar el grafo en `data/lia_graph.rl`
+### 4. Ejecutar la suite de validación
 
-> [!NOTE]
-> El archivo `data/lia_graph.rl` incluido ya contiene el grafo pre-poblado. Puedes pasar directamente al paso 5 si solo quieres iniciar el visualizador y consultar la API.
+```bash
+pytest -v
+```
+
+Esto ejecuta los **9 tests automatizados** sobre bases de datos temporales aisladas de Relate.
+
+### 5. Iniciar el servidor web y abrir el HUD 3D
+
+```bash
+python web/app.py
+```
+
+También puedes iniciarlo directamente con `uvicorn`:
+
+```bash
+uvicorn app:app --app-dir web --host 127.0.0.1 --port 8090 --reload
+```
+
+Abre tu navegador en:
+
+```text
+http://127.0.0.1:8090
+```
+
+> [!TIP]
+> El servidor está aislado intencionalmente en el puerto **`8090`** para evitar colisiones con otros servicios locales de FastAPI o Laravel que suelen ejecutarse en el puerto `8000`.
+
+### Opcional: Volver a poblar o actualizar `data/lia_graph.rl`
 
 - **Ejecutar el sembrador completo (`src/seed_demo.py`)**:
 
@@ -194,27 +225,6 @@ pip install -r requirements.txt
   ```bash
   python src/git_ingestor.py
   ```
-
-### 5. Iniciar el servidor web y abrir el HUD 3D
-
-```bash
-python web/app.py
-```
-
-También puedes iniciarlo directamente con `uvicorn`:
-
-```bash
-uvicorn app:app --app-dir web --host 127.0.0.1 --port 8090 --reload
-```
-
-Abre tu navegador en:
-
-```text
-http://127.0.0.1:8090
-```
-
-> [!TIP]
-> El servidor está aislado intencionalmente en el puerto **`8090`** para evitar colisiones con otros servicios locales de FastAPI o Laravel que suelen ejecutarse en el puerto `8000`.
 
 ---
 

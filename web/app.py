@@ -67,6 +67,20 @@ def get_graph():
         engine.close()
 
 
+@app.get("/api/context/subsystem/{subsystem_id}")
+def get_subsystem_context(subsystem_id: str, focus_item: str | None = None, lang: str = "en"):
+    engine = ContextGraphEngine(DB_PATH)
+    try:
+        return {
+            "subsystem": subsystem_id,
+            "prompt_context": engine.build_subsystem_prompt_context(
+                subsystem_id, focus_item=focus_item, lang=lang
+            ),
+        }
+    finally:
+        engine.close()
+
+
 @app.get("/api/context/{repo_name}")
 def get_repo_context(repo_name: str, focus_file: str | None = None, lang: str = "en"):
     engine = ContextGraphEngine(DB_PATH)
@@ -77,7 +91,7 @@ def get_repo_context(repo_name: str, focus_file: str | None = None, lang: str = 
                 repo_name, focus_file=focus_file, lang=lang
             ),
             "hotspots": engine.get_file_hotspots(repo_name),
-            "blast_radius": engine.get_blast_radius(focus_file) if focus_file else None,
+            "blast_radius": engine.get_blast_radius(focus_file, repo_name=repo_name) if focus_file else None,
         }
     finally:
         engine.close()

@@ -239,8 +239,8 @@ class ContextGraphEngine:
         return self._run(
             """
             MATCH (f:File)-[:BELONGS_TO]->(r:Repository {name: $repo_name})
-            OPTIONAL MATCH (c:Commit)-[:MODIFIED]->(f)
-            OPTIONAL MATCH (d:Decision)-[:APPLIES_TO]->(f)
+            OPTIONAL MATCH (r)<-[:IN_REPO]-(c:Commit)-[:MODIFIED]->(f)
+            OPTIONAL MATCH (r)<-[:WORKS_ON]-(s:Session)-[:MADE_DECISION]->(d:Decision)-[:APPLIES_TO]->(f)
             WHERE d IS NULL OR coalesce(d.status, 'active') = 'active'
             RETURN f.path AS file,
                    f.extension AS ext,
@@ -252,37 +252,68 @@ class ContextGraphEngine:
             {"repo_name": repo_name, "limit": limit},
         )
 
-    def get_blast_radius(self, file_path: str, limit: int = 5) -> dict:
+    def get_blast_radius(
+        self, file_path: str, limit: int = 5, repo_name: str | None = None
+    ) -> dict:
         """
         Computes the 2-hop blast radius of a file:
         1) Other files historically modified in the same commits (co-occurrence).
         2) Active architectural decisions that apply directly to the file (excluding superseded ones).
+        When `repo_name` is provided, results are strictly scoped to that repository.
         """
-        coupled = self._run(
-            """
-            MATCH (target:File {path: $path})<-[:MODIFIED]-(c:Commit)-[:MODIFIED]->(other:File)
-            WHERE other.path <> $path
-            RETURN other.path AS file,
-                   other.extension AS ext,
-                   count(DISTINCT c) AS co_commits
-            ORDER BY co_commits DESC
-            LIMIT $limit
-            """,
-            {"path": file_path, "limit": limit},
-        )
+        if repo_name:
+            coupled = self._run(
+                """
+                MATCH (r:Repository {name: $repo_name})
+                MATCH (target:File {path: $path})<-[:MODIFIED]-(c:Commit)-[:IN_REPO]->(r)
+                MATCH (c)-[:MODIFIED]->(other:File)
+                WHERE other.path <> $path
+                RETURN other.path AS file,
+                       other.extension AS ext,
+                       count(DISTINCT c) AS co_commits
+                ORDER BY co_commits DESC
+                LIMIT $limit
+                """,
+                {"path": file_path, "limit": limit, "repo_name": repo_name},
+            )
+            decisions = self._run(
+                """
+                MATCH (s:Session)-[:WORKS_ON]->(r:Repository {name: $repo_name})
+                MATCH (s)-[:MADE_DECISION]->(d:Decision)-[:APPLIES_TO]->(target:File {path: $path})
+                WHERE coalesce(d.status, 'active') = 'active'
+                RETURN DISTINCT d.id AS id,
+                       d.title AS title,
+                       d.rationale AS rationale,
+                       s.title AS session
+                """,
+                {"path": file_path, "repo_name": repo_name},
+            )
+        else:
+            coupled = self._run(
+                """
+                MATCH (target:File {path: $path})<-[:MODIFIED]-(c:Commit)-[:MODIFIED]->(other:File)
+                WHERE other.path <> $path
+                RETURN other.path AS file,
+                       other.extension AS ext,
+                       count(DISTINCT c) AS co_commits
+                ORDER BY co_commits DESC
+                LIMIT $limit
+                """,
+                {"path": file_path, "limit": limit},
+            )
 
-        decisions = self._run(
-            """
-            MATCH (d:Decision)-[:APPLIES_TO]->(target:File {path: $path})
-            WHERE coalesce(d.status, 'active') = 'active'
-            OPTIONAL MATCH (s:Session)-[:MADE_DECISION]->(d)
-            RETURN d.id AS id,
-                   d.title AS title,
-                   d.rationale AS rationale,
-                   s.title AS session
-            """,
-            {"path": file_path},
-        )
+            decisions = self._run(
+                """
+                MATCH (d:Decision)-[:APPLIES_TO]->(target:File {path: $path})
+                WHERE coalesce(d.status, 'active') = 'active'
+                OPTIONAL MATCH (s:Session)-[:MADE_DECISION]->(d)
+                RETURN d.id AS id,
+                       d.title AS title,
+                       d.rationale AS rationale,
+                       s.title AS session
+                """,
+                {"path": file_path},
+            )
 
         return {
             "target_file": file_path,
@@ -329,7 +360,7 @@ class ContextGraphEngine:
                 lines.append(label)
 
         if focus_file:
-            blast = self.get_blast_radius(focus_file, limit=limit)
+            blast = self.get_blast_radius(focus_file, limit=limit, repo_name=repo_name)
             lines.append(
                 f"Radio de Impacto para [{focus_file}]:" if is_es else f"Blast Radius for [{focus_file}]:"
             )
@@ -349,6 +380,117 @@ class ContextGraphEngine:
             if blast["active_decisions"]:
                 for ad in blast["active_decisions"]:
                     lines.append(f"- Guardrail [{ad['id']}]: {ad['title']}")
+
+        return "\n".join(lines)
+
+    def build_subsystem_prompt_context(
+        self,
+        subsystem_id: str,
+        focus_item: str | None = None,
+        limit: int = 6,
+        lang: str = "en",
+    ) -> str:
+        """Generates a compact (<200 tokens) relational context block for a :Subsystem and its children."""
+        is_es = lang.lower().startswith("es")
+        sub_rows = self._run(
+            """
+            MATCH (s:Subsystem {id: $sub_id})
+            OPTIONAL MATCH (s)-[rel]->(r:Repository)
+            RETURN s.id AS id,
+                   coalesce(s.label, s.id) AS label,
+                   coalesce(s.repo, r.name, 'L-IA') AS repo,
+                   coalesce(type(rel), 'COMPLEMENTS') AS relation,
+                   coalesce(s.description_en, '') AS desc_en,
+                   coalesce(s.description_es, '') AS desc_es
+            LIMIT 1
+            """,
+            {"sub_id": subsystem_id},
+        )
+        if not sub_rows:
+            return (
+                f"[CONTEXTO DE SUBSISTEMA | {subsystem_id}]\n- Subsistema no encontrado."
+                if is_es
+                else f"[CONNECTED SUBSYSTEM CONTEXT | {subsystem_id}]\n- Subsystem not found."
+            )
+
+        sub = sub_rows[0]
+        raw_children = self._run(
+            """
+            MATCH (s:Subsystem {id: $sub_id})-[:CONTAINS]->(c)
+            RETURN c.id AS id,
+                   labels(c) AS labels,
+                   coalesce(c.name, c.title, c.id) AS label,
+                   coalesce(c.meta, c.rationale, '') AS meta,
+                   coalesce(c.description_en, c.meta, c.rationale, '') AS desc_en,
+                   coalesce(c.description_es, c.meta, c.rationale, '') AS desc_es,
+                   coalesce(c.item_count, 0) AS item_count,
+                   coalesce(c.status, 'active') AS status
+            """,
+            {"sub_id": subsystem_id},
+        )
+
+        children = [
+            c for c in raw_children
+            if not ("Decision" in (c.get("labels") or []) and c.get("status") == "superseded")
+        ]
+        children.sort(key=lambda c: (-int(c.get("item_count") or 0), str(c.get("label") or "").lower()))
+        total_units = sum(int(c.get("item_count") or 0) for c in children)
+
+        header = (
+            f"[CONTEXTO DE SUBSISTEMA | {sub['label']} -> {sub['repo']} ({sub['relation']})]"
+            if is_es
+            else f"[CONNECTED SUBSYSTEM CONTEXT | {sub['label']} -> {sub['repo']} ({sub['relation']})]"
+        )
+        lines = [header]
+
+        summary = sub["desc_es"] if is_es and sub["desc_es"] else sub["desc_en"]
+        if summary:
+            lines.append(summary)
+
+        if children:
+            if is_es:
+                units_note = f", {total_units} unidades" if total_units > 0 else ""
+                lines.append(f"Nodos Conectados ({len(children)}{units_note}):")
+            else:
+                units_note = f", {total_units} units" if total_units > 0 else ""
+                lines.append(f"Connected Items ({len(children)}{units_note}):")
+
+            for c in children[:limit]:
+                grp = (c.get("labels") or ["Artifact"])[0]
+                cnt = int(c.get("item_count") or 0)
+                if cnt > 0:
+                    detail = f"{cnt} unidades" if is_es else f"{cnt} units"
+                else:
+                    meta_text = str(c.get("meta") or "").strip()
+                    detail = (meta_text[:65] + "...") if len(meta_text) > 68 else meta_text
+                suffix = f" ({detail})" if detail else ""
+                lines.append(f"- [{grp}] {c['label']}{suffix}")
+        else:
+            lines.append(
+                "- Sin artefactos o reglas conectadas."
+                if is_es
+                else "- No connected artifacts or rules."
+            )
+
+        if focus_item:
+            needle = focus_item.strip()
+            matched = next(
+                (c for c in children if c["id"] == needle or c["label"] == needle),
+                None,
+            )
+            if matched:
+                f_desc = matched["desc_es"] if is_es and matched["desc_es"] else matched["desc_en"]
+                f_cnt = int(matched.get("item_count") or 0)
+                lines.append(
+                    f"Foco Activo [{matched['label']}]:"
+                    if is_es
+                    else f"Focused Item [{matched['label']}]:"
+                )
+                cnt_note = (
+                    f" ({f_cnt} unidades)" if is_es and f_cnt > 0
+                    else (f" ({f_cnt} units)" if f_cnt > 0 else "")
+                )
+                lines.append(f"- {f_desc}{cnt_note}" if f_desc else f"- {matched['id']}{cnt_note}")
 
         return "\n".join(lines)
 

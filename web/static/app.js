@@ -407,6 +407,15 @@ function syncUnloadProtection() {
 }
 
 /**
+ * Returns the active `:Subsystem` raw_id when the navigation stack is currently inside a subsystem scope.
+ * @returns {string|null} Active subsystem ID or `null`.
+ */
+function getActiveSubsystemId() {
+  const top = navStack[navStack.length - 1];
+  return top && top.type === 'subsystem' ? top.node?.raw_id || null : null;
+}
+
+/**
  * Fetches LLM prompt context and optional file blast-radius details from `/api/context/{repoName}`.
  * @param {string|null} [focusFile=null] - Optional repository-relative file path to analyze.
  * @param {string} [repoName=activeRepoName] - Target repository name.
@@ -417,6 +426,22 @@ async function refreshContext(focusFile = null, repoName = activeRepoName) {
   if (focusFile) params.set('focus_file', focusFile);
   const res = await fetch(`/api/context/${encodeURIComponent(repoName)}?${params.toString()}`);
   if (!res.ok) throw new Error(`Context request failed: ${res.status}`);
+  const data = await res.json();
+  document.getElementById('prompt-box').textContent = data.prompt_context;
+  return data;
+}
+
+/**
+ * Fetches LLM prompt context for a `:Subsystem` and optional connected `:Artifact`/`:Decision` item.
+ * @param {string} subsystemId - Target subsystem raw ID (e.g. `'RAG-Memory'`).
+ * @param {string|null} [focusItem=null] - Optional connected child raw ID or label.
+ * @returns {Promise<Object>} Parsed JSON response containing `prompt_context`.
+ */
+async function refreshSubsystemContext(subsystemId, focusItem = null) {
+  const params = new URLSearchParams({ lang: currentLang });
+  if (focusItem) params.set('focus_item', focusItem);
+  const res = await fetch(`/api/context/subsystem/${encodeURIComponent(subsystemId)}?${params.toString()}`);
+  if (!res.ok) throw new Error(`Subsystem context request failed: ${res.status}`);
   const data = await res.json();
   document.getElementById('prompt-box').textContent = data.prompt_context;
   return data;
@@ -474,10 +499,13 @@ async function inspectNode(node) {
   }
 
   const desc = (currentLang === 'es' ? node.description_es : node.description_en) || node.meta || '';
+  const activeSubId = getActiveSubsystemId();
   let metricsHtml = '';
   if (node.group === 'Repository') {
     metricsHtml = `<br/><strong>${t.modulesLabel}:</strong> ${node.folderCount ?? 0} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount ?? 0}`;
     refreshContext(null, node.raw_id).catch(() => {});
+  } else if (node.group === 'Subsystem') {
+    refreshSubsystemContext(node.raw_id).catch(() => {});
   } else if (node.group === 'Folder' && typeof node.fileCount === 'number') {
     metricsHtml = node.subfolderCount > 0
       ? `<br/><strong>${t.modulesLabel}:</strong> ${node.subfolderCount} &nbsp;|&nbsp; <strong>${t.filesLabel}:</strong> ${node.fileCount}`
@@ -485,6 +513,10 @@ async function inspectNode(node) {
   } else if (node.group === 'Artifact') {
     const count = typeof node.itemCount === 'number' ? node.itemCount : 0;
     metricsHtml = `<br/><strong>${escapeHtml(t.artifactCountLabel)}:</strong> ${count}`;
+    if (activeSubId) {
+      document.getElementById('accordion-prompt').open = true;
+      refreshSubsystemContext(activeSubId, node.raw_id).catch(() => {});
+    }
   } else if (node.group === 'Decision') {
     const isSuperseded = node.status === 'superseded';
     const statusClass = isSuperseded ? 'decision-status-superseded' : 'decision-status-active';
@@ -503,6 +535,12 @@ async function inspectNode(node) {
       </div>
       ${supersededDetails}
     `;
+    if (activeSubId) {
+      document.getElementById('accordion-prompt').open = true;
+      refreshSubsystemContext(activeSubId, node.raw_id).catch(() => {});
+    }
+  } else if (node.group === 'Core' && activeSubId) {
+    refreshSubsystemContext(activeSubId).catch(() => {});
   }
 
   const hintHtml = node.enterable
@@ -724,6 +762,7 @@ function enterNode(node) {
       node: stripLayoutProps(node)
     });
     activateCurrentView();
+    refreshSubsystemContext(node.raw_id).catch(() => {});
   } else if (node.group === 'Folder' && navStack.length > 0) {
     const current = navStack[navStack.length - 1];
     const repo = node.repoName || current.repo;
@@ -1005,7 +1044,12 @@ document.getElementById('btn-lang').addEventListener('click', () => {
     inspectNode(selected);
   } else {
     document.getElementById('node-details').innerHTML = I18N[currentLang].placeholder;
-    refreshContext(null, activeRepoName).catch(() => {});
+    const activeSubId = getActiveSubsystemId();
+    if (activeSubId) {
+      refreshSubsystemContext(activeSubId).catch(() => {});
+    } else {
+      refreshContext(null, activeRepoName).catch(() => {});
+    }
   }
 });
 

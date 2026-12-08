@@ -383,6 +383,24 @@ export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, 
   }));
 
   const directFileIds = new Set(fileNodes.map(f => f.id));
+  const repoNodeId = `Repository:${frame.repo}`;
+  const repoSessionIds = new Set();
+  rawGraphData.links.forEach(l => {
+    if (l.type === 'WORKS_ON' && getLinkEndpointId(l.target) === repoNodeId) {
+      repoSessionIds.add(getLinkEndpointId(l.source));
+    }
+  });
+  const repoCommitIds = new Set();
+  const repoDecisionIds = new Set();
+  rawGraphData.links.forEach(l => {
+    const src = getLinkEndpointId(l.source);
+    if (!repoSessionIds.has(src)) return;
+    const tgt = getLinkEndpointId(l.target);
+    if (l.type === 'RECORDED') repoCommitIds.add(tgt);
+    else if (l.type === 'MADE_DECISION') repoDecisionIds.add(tgt);
+  });
+  const scopeByRepo = repoSessionIds.size > 0;
+
   const commitToFiles = new Map();
   const decisionToFiles = new Map();
 
@@ -391,9 +409,11 @@ export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, 
     const tgt = getLinkEndpointId(l.target);
     if (!directFileIds.has(tgt)) return;
     if (l.type === 'MODIFIED') {
+      if (scopeByRepo && !repoCommitIds.has(src)) return;
       if (!commitToFiles.has(src)) commitToFiles.set(src, new Set());
       commitToFiles.get(src).add(tgt);
     } else if (l.type === 'APPLIES_TO') {
+      if (scopeByRepo && !repoDecisionIds.has(src)) return;
       if (!decisionToFiles.has(src)) decisionToFiles.set(src, new Set());
       decisionToFiles.get(src).add(tgt);
     }
@@ -445,6 +465,7 @@ export function getChildrenForCurrentScope(frame, { rawGraphData, repoFilesMap, 
     if (l.type !== 'APPLIES_TO') return;
     const decId = getLinkEndpointId(l.source);
     const fileId = getLinkEndpointId(l.target);
+    if (scopeByRepo && !repoDecisionIds.has(decId)) return;
     if (!scopeFileIds.has(fileId)) return;
 
     const targetId = directFileIds.has(fileId)

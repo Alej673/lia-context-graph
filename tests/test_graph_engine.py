@@ -255,3 +255,130 @@ def test_supersede_decision_lifecycle(engine: ContextGraphEngine):
     ]
     assert len(supersedes_edges) == 1
     assert "VRAM spikes" in supersedes_edges[0]["reason"]
+
+
+def test_repository_isolation_for_shared_filenames(engine: ContextGraphEngine):
+    """Blast radius, hotspots, and prompt context must never leak across repos sharing README.md or index.html."""
+    engine.register_session("sess_a", "UE5 Tactical AI")
+    engine.link_session_repo("sess_a", "MyProject1")
+    engine.record_commit(
+        "sess_a",
+        "MyProject1",
+        "ue5_01",
+        "feat: ue5 readme and controller",
+        "2026-12-06T10:00:00+00:00",
+        ["README.md", "Source/AIController.cpp"],
+    )
+
+    engine.register_session("sess_b", "Bastones ERP")
+    engine.link_session_repo("sess_b", "sistema-bastones")
+    engine.record_commit(
+        "sess_b",
+        "sistema-bastones",
+        "erp_01",
+        "feat: erp routes and sitemap",
+        "2026-12-06T11:00:00+00:00",
+        ["README.md", "routes/web.php", "public/sitemap.xml"],
+    )
+
+    engine.register_session("sess_port", "Portfolio")
+    engine.link_session_repo("sess_port", "PortfolioSite")
+    engine.record_commit(
+        "sess_port",
+        "PortfolioSite",
+        "port_01",
+        "feat: portfolio landing",
+        "2026-12-06T12:00:00+00:00",
+        ["index.html"],
+    )
+    engine.record_decision(
+        "dec_portfolio",
+        "sess_port",
+        "Static portfolio on GitHub Pages",
+        "Serve pure static HTML/JS",
+        ["index.html"],
+    )
+
+    engine.register_session("sess_inv", "Sales Notes")
+    engine.link_session_repo("sess_inv", "Factura VF")
+    engine.record_commit(
+        "sess_inv",
+        "Factura VF",
+        "inv_01",
+        "feat: invoice renderer",
+        "2026-12-06T13:00:00+00:00",
+        ["index.html", "invoice.js"],
+    )
+    engine.record_decision(
+        "dec_invoice",
+        "sess_inv",
+        "Client-side PDF rendering",
+        "Keep billing data local",
+        ["index.html"],
+    )
+
+    blast_ue5 = engine.get_blast_radius("README.md", repo_name="MyProject1")
+    coupled_ue5 = [c["file"] for c in blast_ue5["coupled_files"]]
+    assert coupled_ue5 == ["Source/AIController.cpp"]
+    assert "routes/web.php" not in coupled_ue5
+    assert "public/sitemap.xml" not in coupled_ue5
+
+    blast_inv = engine.get_blast_radius("index.html", repo_name="Factura VF")
+    inv_dec_ids = [d["id"] for d in blast_inv["active_decisions"]]
+    assert inv_dec_ids == ["dec_invoice"]
+
+    hotspots_inv = {h["file"]: h for h in engine.get_file_hotspots("Factura VF")}
+    assert hotspots_inv["index.html"]["commit_count"] == 1
+    assert hotspots_inv["index.html"]["decision_count"] == 1
+
+    ctx_inv = engine.build_prompt_context("Factura VF", focus_file="index.html", lang="en")
+    assert "Client-side PDF rendering" in ctx_inv
+    assert "Static portfolio on GitHub Pages" not in ctx_inv
+
+
+def test_build_subsystem_prompt_context_bilingual(engine: ContextGraphEngine):
+    """Subsystem prompt context must render compact EN/ES blocks with connected artifacts and counts."""
+    engine.register_session("sess_sub", "Subsystem Test")
+    engine.link_session_repo("sess_sub", "L-IA")
+    engine.upsert_subsystem(
+        {
+            "id": "RAG-Memory",
+            "label": "ChromaDB Vector RAG",
+            "relation": "RECALLS",
+            "description_en": "Semantic retrieval holding 2 documents and 42 vector chunks.",
+            "description_es": "Recuperación semántica con 2 documentos y 42 chunks vectoriales.",
+            "children": [
+                {
+                    "id": "rag:doc_1",
+                    "label": "Architecture.docx",
+                    "group": "Artifact",
+                    "item_count": 30,
+                    "meta": "30 chunks",
+                    "description_en": "Core architecture specification (30 chunks).",
+                    "description_es": "Especificación de arquitectura (30 chunks).",
+                },
+                {
+                    "id": "rag:rule_1",
+                    "label": "L2 Threshold 0.85",
+                    "group": "Decision",
+                    "item_count": 0,
+                    "meta": "Reject low-similarity vector hits.",
+                    "description_en": "Reject low-similarity vector hits.",
+                    "description_es": "Rechaza resultados vectoriales de baja similitud.",
+                },
+            ],
+        },
+        repo_name="L-IA",
+    )
+
+    ctx_en = engine.build_subsystem_prompt_context("RAG-Memory", focus_item="rag:doc_1", lang="en")
+    ctx_es = engine.build_subsystem_prompt_context("RAG-Memory", focus_item="rag:doc_1", lang="es")
+
+    assert "[CONNECTED SUBSYSTEM CONTEXT | ChromaDB Vector RAG -> L-IA (RECALLS)]" in ctx_en
+    assert "Connected Items (2, 30 units):" in ctx_en
+    assert "Architecture.docx (30 units)" in ctx_en
+    assert "Focused Item [Architecture.docx]:" in ctx_en
+    assert "[CONTEXTO DE SUBSISTEMA | ChromaDB Vector RAG -> L-IA (RECALLS)]" in ctx_es
+    assert "Nodos Conectados (2, 30 unidades):" in ctx_es
+    assert "Foco Activo [Architecture.docx]:" in ctx_es
+    assert len(ctx_en.split()) < 180

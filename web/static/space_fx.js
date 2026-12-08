@@ -701,7 +701,7 @@ export function animateOrbits(graph3D, delta, hoveredNodeId = null) {
     }
     if (!n.orbit) {
       const isOuterDecision = n.group === 'Decision' && primaryNodes.length > 0;
-      const ringList = isOuterDecision ? decisionNodes : primaryNodes;
+      const ringList = n.group === 'Decision' ? decisionNodes : primaryNodes;
       const ringIdx = Math.max(0, ringList.indexOf(n));
       const count = Math.max(1, ringList.length);
       const radius = isOuterDecision ? 80 : 58;
